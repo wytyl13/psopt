@@ -1,0 +1,129 @@
+
+# psopt: 电力系统生产模拟优化工具
+
+## 项目简介
+`psopt` 是一套基于 Python 3.10 的电力系统时序生产模拟优化框架，严格对应《大区域电力系统综合运行成本优化模型》PDF 的数学建模要求。
+支持煤、气、核、水、风、光、光热、一体化、电池、抽蓄、氢储能、CAES、需求响应、备用与碳排放约束，内置 5 阶段求解策略以应对 8760 小时全量 MILP 的求解困难。
+
+## 目录结构
+```
+psopt/
+├── main.py                          # 主入口：串联数据加载、5阶段求解、结果输出
+├── requirements.txt                 # 依赖包清单 (gurobipy, numpy, pandas 等)
+├── README.md                        # 项目说明文档（如何安装、运行、新增设备）
+│
+├── docs/                            # 文档目录
+│   ├── schemas/
+│   │   └── psopt_data_v1.0.jsonc    # 已锁定的数据契约文件
+│   └── design/
+│       ├── core_modeling.md         # 核心代数建模类设计说明
+│       ├── data_contract.md         # 数据契约字段与 PDF 公式映射说明
+│       └── simulation_strategy.md   # 5阶段与滚动窗口策略说明
+│
+├── examples/                        # 示例数据
+│   └── hainan_2030.jsonc            # 海南单节点 8760 实例数据
+│
+├── src/
+│   ├── __init__.py
+│   │
+│   ├── core/                        # 【1】底层代数建模抽象层
+│   │   ├── __init__.py
+│   │   ├── env.py                   # 环境上下文
+│   │   ├── var.py                   # 变量类
+│   │   ├── expr.py                  # 表达式类 (运算符重载)
+│   │   ├── constr.py                # 约束类
+│   │   └── model.py                 # 模型容器 (add_var, add_constr, solve 等)
+│   │
+│   ├── solver/                      # 【2】多求解器适配层
+│   │   ├── __init__.py
+│   │   ├── base.py                  # 抽象基类
+│   │   ├── gurobi_adapter.py        # Gurobi 适配器
+│   │   ├── cplex_adapter.py         # CPLEX 适配器 (预留)
+│   │   └── copt_adapter.py          # COPT 适配器 (预留)
+│   │
+│   ├── data/                        # 【3】数据编译层
+│   │   ├── __init__.py
+│   │   ├── contract.py              # TypedDict 数据契约定义
+│   │   ├── loader.py                # JSONC 读取与清洗
+│   │   ├── defaults.yaml            # 工程缺省参数库 (如煤电默认爬坡率)
+│   │   ├── interpolation.py         # 288/24 -> 8760 插值算法
+│   │   └── compiler.py              # 编译中枢，生成供建模层直接使用的 SystemData
+│   │
+│   ├── models/                      # 【4】物理模型构建层
+│   │   ├── __init__.py
+│   │   ├── objective.py             # 目标函数组装
+│   │   ├── coal.py                  # 煤电
+│   │   ├── gas.py                   # 气电
+│   │   ├── nuclear.py               # 核电
+│   │   ├── biomass.py               # 生物质
+│   │   ├── hydro.py                 # 常规水电 (ror / res)
+│   │   ├── renewable.py             # 风电、光伏
+│   │   ├── csp.py                   # 光热
+│   │   ├── re_integrated.py         # 新能源一体化 (风光储/风光抽)
+│   │   ├── storage.py               # 电池、抽蓄、氢、CAES
+│   │   ├── load.py                  # 负荷与需求响应
+│   │   ├── network.py               # 拓扑网络 (节点平衡、省间)
+│   │   └── system.py                # 系统级 (碳排放、备用)
+│   │
+│   ├── simulation/                  # 【5】求解策略层 (5阶段)
+│   │   ├── __init__.py
+│   │   ├── rolling_window.py        # 滚动窗口切片与边界传递
+│   │   └── strategy.py              # 5阶段求解总控
+│   │    
+│   └── solution/                    # 【6】结果处理层
+│       ├── __init__.py
+│       ├── extractor.py             # 变量提取
+│       ├── validator.py             # 物理约束校验
+│       └── reporter.py              # 报表生成
+│
+└── tests/                           # 测试层
+    ├── conftest.py                  # 全局 Mock 数据
+    ├── core/
+    │   ├── test_var.py
+    │   ├── test_expr.py
+    │   └── test_model.py
+    ├── solver/
+    │   └── test_gurobi_adapter.py
+    ├── data/
+    │   ├── test_contract.py
+    │   ├── test_interpolation.py
+    │   └── test_compiler.py
+    ├── models/
+    │   ├── test_coal.py
+    │   ├── test_hydro.py
+    │   ├── test_storage.py
+    │   └── test_network.py
+    ├── simulation/
+    │   ├── test_rolling_window.py
+    │   └── test_strategy.py
+    └── solution/
+        └── test_validator.py
+```
+
+## 安装依赖
+```bash
+pip install gurobipy numpy pandas pyyaml openpyxl pytest
+```
+Gurobi 需单独配置许可证。
+
+## 运行
+```bash
+python main.py
+```
+
+## 数据契约
+数据以 JSONC（JSON with comments）形式组织，结构详见 `docs/schemas/psopt_data_v1.0.jsonc`。
+字段定义与类型提示在 `src/data/contract.py` 中维护。
+
+## 求解流程
+1. **阶段 1**：LP 体检，快速判断可行性。
+2. **阶段 2**：336h 窗口 / 168h 步长的滚动 MILP，生成全年启停框架。
+3. **阶段 3**：固定启停，求全年 LP。
+4. **阶段 4**：放开热点时段的整数变量局部重优化。
+5. **阶段 5**：全年 LP 终检 + 物理校验 + 报表输出。
+
+## 已知注意事项
+- `models/load.py` 与 `models/network.py` 中 `actual_load` 和 `P_shed` 的索引方式为 `(t,)`，使用时请写 `var[(t,)]`，切勿写 `var[t]`。
+- `simulation/strategy.py` 当前以煤电变量为例演示阶段间变量状态传递，若要覆盖全部启停变量（气电、核电、光热汽轮机等），需在 `stage2`、`stage3`、`stage4` 中扩展遍历列表。
+
+

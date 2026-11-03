@@ -1,0 +1,505 @@
+{
+  "system": {
+    "name": "海南2030",                    // 系统名称，用于前端展示
+    "year": 2030,
+    "timestep_h": 1,                       // 时间步长（h），统一为1
+    "periods": 8760,                       // 全年时段数，前端可填288/24，后端展开
+    "static": {
+      "co2_emission_cap_t": null,             // 碳排放总量约束
+      "re_utilization_target": null           // 新能源利用率约束，可选如 0.95，省级目标
+    },
+    "timeseries": {
+      "is_heating_t": [],          // 供暖期标记（0/1），海南全0
+    }
+  },
+  "zones": [
+    {
+      "zone_id": "海口",                   // 节点/分区唯一标识
+      "zone_name": "海口分区",             // 中文名称
+      
+      // ==================== 负荷 ====================
+      "load": {
+        "static": {
+          "peak_load_wan_kw": null,        // 最大负荷（万千瓦）——Excel“最大负荷”
+          "annual_energy_yi_kwh": null,     // 年用电量（亿千瓦时）——Excel“用电量”
+          "security_min_wan_kw": null,      // 保安开机（万千瓦）——Excel“保安开机”
+          "shed_penalty_wan_yuan_per_wan_kwh": null,  // 失负荷惩罚成本
+          "max_shed_ratio": null            // 最大失负荷比例
+        },
+        "timeseries": {
+          "p_load_wan_kw_t": []            // 8760点负荷（万千瓦），由前端填典型日×季节系数展开
+        }
+      },
+
+      // ==================== 水电 ====================
+      "hydro": {
+        "units": [
+          {
+            "uid": null,                          // 水电机组唯一标识
+            "type": "ror",                        // "ror"=径流式，"res"=库容式
+            "p_nom_wan_kw": null,                 // 装机容量（万千瓦）
+            
+            "static": {
+              // —— 通用（标量，目标函数系数）——
+              "fom_wan_yuan_per_wan_kw_year": null,   // 固定运维（万元/万千瓦·年）
+              
+              // —— 仅 type="res" 启用 ——
+              "regulation_period": "month",           // 调节周期：season / month / week
+              "curtail_water_penalty_wan_yuan_per_wan_kwh": null, // 弃水惩罚（万元/万千瓦时）
+              "can_provide_hot_reserve": false        // 是否可提供热备用（库容式可为 true）
+            },
+            
+            "timeseries": {
+              // —— 通用（8760）——
+              "forced_output_wan_kw_t": [],           // 强迫出力（万千瓦）
+              "expected_output_wan_kw_t": [],         // 预想出力（万千瓦）
+              "maintenance_t": [],                    // 检修停机标记（0/1）
+              
+              // —— 仅 type="res" 启用（长度 = 周期数，如12个月）——
+              "period_energy_wan_kwh": []             // 每个调节周期可发电量（万千瓦时）
+            }
+          }
+        ]
+      },
+
+      // ==================== 煤电 ====================
+      "coal": {
+        "units": [
+          {
+            "uid": "海口电厂新厂_#9",
+            "p_nom_wan_kw": null,          // 装机容量（万千瓦）
+            "static": {
+              // "p_min_ratio": null,          // 最小技术出力率
+              // "p_max_derate_ratio": null,   // 受阻率
+              "ramp_up_wan_kw_per_h": null, // 向上爬坡（万千瓦/h）
+              "ramp_down_wan_kw_per_h": null,
+              "startup_cost_wan_yuan": null,
+              "shutdown_cost_wan_yuan": null,
+              "min_up_h": null,
+              "min_down_h": null,
+              "fuel_a": null,              // 二次项系数（万元/万千瓦²·h）
+              "fuel_b": null,              // 一次项系数（万元/万千瓦·h）
+              "fuel_c": null,              // 常数项（万元/h）
+              "co2_factor_t_per_wan_kwh": null,  // t/万千瓦时
+              "co2_price_yuan_per_t": null,
+              "fom_wan_yuan_per_wan_kw_year": null, // 固定运维（万元/万千瓦·年）
+              "so2_factor_kg_per_wan_kwh": null,
+              "nox_factor_kg_per_wan_kwh": null,
+              "dust_factor_kg_per_wan_kwh": null,
+              "so2_price_yuan_per_kg": null,
+              "nox_price_yuan_per_kg": null,
+              "dust_price_yuan_per_kg": null,
+              "p_min_ratio_heating": null,            // 最小技术出力率-供热期
+              "p_min_ratio_nonheating": null,
+              "p_max_derate_ratio_heating": null,     // 受阻率-供热期
+              "p_max_derate_ratio_nonheating": null
+            },
+            "timeseries": {
+              "maintenance_t": []          // 检修停机标记（0/1），由Excel检修安排展开
+            }
+          }
+        ]
+      },
+
+      // ==================== 气电 ====================
+      "gas": {
+        "units": [
+          {
+            "uid": "2030地方气电_#1",
+            "p_nom_wan_kw": null,
+            "static": {
+              // "p_min_ratio": null,
+              // "p_max_derate_ratio": null,
+              "ramp_up_wan_kw_per_h": null,
+              "ramp_down_wan_kw_per_h": null,
+              "startup_cost_wan_yuan": null,
+              "shutdown_cost_wan_yuan": null,
+              "min_up_h": null,
+              "min_down_h": null,
+              "fuel_cost_wan_yuan_per_wan_kwh": null, // 单位发电燃料成本（万元/万千瓦时）
+              "co2_factor_t_per_wan_kwh": null,
+              "co2_price_yuan_per_t": null,
+              "fom_wan_yuan_per_wan_kw_year": null,
+              "mode": "启停调峰",             // 工作模式，来自Excel
+              "p_min_ratio_heating": null,        // 最小技术出力率-供热期
+              "p_min_ratio_nonheating": null,
+              "p_max_derate_ratio_heating": null,     // 受阻率-供热期
+              "p_max_derate_ratio_nonheating": null
+            },
+            "timeseries": {
+              "maintenance_t": []
+            }
+          }
+        ]
+      },
+
+      // ==================== 生物质 ===================
+      "biomass": {
+        "units": [{
+          "uid": null,
+          "p_nom_wan_kw": null,
+          "static": {
+            "p_min_ratio": null,
+            "p_max_derate_ratio": null,
+            "fuel_cost_wan_yuan_per_wan_kwh": null,
+            "fom_wan_yuan_per_wan_kw_year": null,
+            "annual_energy_max_yi_kwh": null   // 年度最大允许发电量
+          },
+          "timeseries": {
+            "maintenance_t": []
+          }
+        }]
+      },
+
+      // ==================== 核电 ====================
+      "nuclear": {
+        "units": [
+          {
+            "uid": "昌江一期1号",
+            "p_nom_wan_kw": null,
+            "static": {
+              "p_min_ratio": null,
+              "ramp_up_wan_kw_per_h": null,
+              "ramp_down_wan_kw_per_h": null,
+              "fuel_cost_wan_yuan_per_wan_kwh": null,
+              "fom_wan_yuan_per_wan_kw_year": null
+            },
+            "timeseries": {
+              "maintenance_t": []          // 非运行周标记
+            }
+          }
+        ]
+      },
+
+      // ==================== 风电 ====================
+      "wind": {
+        "farms": [
+          {
+            "uid": "陆风",
+            "p_nom_wan_kw": null,           // 装机容量（万千瓦）
+            "static": {
+              "om_wan_yuan_per_wan_kw_year": null, // 年运维（万元/万千瓦·年）
+              "curtail_penalty_wan_yuan_per_wan_kwh": null // 弃风惩罚（万元/万千瓦时）
+            },
+            "timeseries": {
+              "available_pu_t": []           // 标幺可用出力（0~1），由Excel“风电-出力曲线”提供
+            }
+          }
+        ]
+      },
+
+      // ==================== 光伏 ====================
+      "pv": {
+        "farms": [
+          {
+            "uid": "光伏2023",
+            "p_nom_wan_kw": null,
+            "static": {
+              "om_wan_yuan_per_wan_kw_year": null,
+              "curtail_penalty_wan_yuan_per_wan_kwh": null
+            },
+            "timeseries": {
+              "available_pu_t": []           // 标幺可用出力
+            }
+          }
+        ]
+      },
+
+      // ===================== 光热 ======================
+      "csp": {
+        "units": [
+          {
+            "uid": null,                          // 光热电站唯一标识
+            "p_nom_wan_kw": null,                 // 汽轮机额定电功率（万千瓦）
+            
+            "static": {
+              // —— 集热场（标量，约束系数）——
+              "solar_multiple": null,             // 太阳能倍数 SM，典型 1.0–3.5
+              "collector_efficiency": null,       // 集热效率 η_sf
+              "thermal_to_power_efficiency": null, // 热电转换效率 η_sp，典型 0.4
+              "dni_ref_w_per_m2": null,           // 设计点法向直接辐照度（W/m²）
+              
+              // —— 储热系统（标量，约束系数）——
+              "tes_capacity_wan_kwh": null,       // 储热容量（万千瓦时热）
+              "tes_charge_max_wan_kw": null,      // 最大充热功率（万千瓦）
+              "tes_discharge_max_wan_kw": null,   // 最大放热功率（万千瓦）
+              "tes_charge_efficiency": null,      // 充热效率 η_hs,in
+              "tes_discharge_efficiency": null,   // 放热效率 η_hs,out
+              "tes_heat_loss_per_h": null,        // 储热每小时热损失率，典型 0.031% /h
+              "tes_soc_min": null,                // 最小储热水平（标幺）
+              "tes_soc_max": null,                // 最大储热水平（标幺）
+              // "tes_soc_initial": null,            // 初始储热水平（标幺）
+              
+              // —— 汽轮机（标量，约束系数）——
+              "turbine_p_min_ratio": null,        // 汽轮机最小稳定出力率
+              "ramp_up_wan_kw_per_h": null,       // 汽轮机向上爬坡（万千瓦/h）
+              "ramp_down_wan_kw_per_h": null,     // 汽轮机向下爬坡（万千瓦/h）
+              "startup_cost_wan_yuan": null,      // 汽轮机启动成本（万元）
+              "shutdown_cost_wan_yuan": null,     // 汽轮机停机成本（万元）
+              
+              // —— 成本（标量，目标函数系数）——
+              "fom_wan_yuan_per_wan_kw_year": null,    // 固定运维（万元/万千瓦·年）
+              "vom_wan_yuan_per_wan_kwh": null,        // 可变运维（万元/万千瓦时）
+              "curtail_heat_penalty_wan_yuan_per_wan_kwh": null // 弃热惩罚（万元/万千瓦时热）
+            },
+            
+            "timeseries": {
+              "dni_w_per_m2_t": [],               // 8760点法向直接辐照度（W/m²）
+              "maintenance_t": []                 // 汽轮机检修停机标记（0/1）
+            }
+          }
+        ]
+      },
+
+      // ================== 新能源一体化 ===================
+      "re_integrated": {
+        "stations": [
+          {
+            "uid": null,                          // 一体化电站唯一标识
+            "type": "wind_pv_battery",            // 类型：wind_pv_battery / wind_pv_pumped
+            
+            // —— 站内风电（标量 + 时序）——
+            "wind": {
+              "p_nom_wan_kw": null,               // 站内风电装机（万千瓦）
+              "om_wan_yuan_per_wan_kw_year": null,
+              "curtail_penalty_wan_yuan_per_wan_kwh": null,
+              "available_pu_t": []                // 站内风电标幺可用出力（8760）
+            },
+            
+            // —— 站内光伏（标量 + 时序）——
+            "pv": {
+              "p_nom_wan_kw": null,
+              "om_wan_yuan_per_wan_kw_year": null,
+              "curtail_penalty_wan_yuan_per_wan_kwh": null,
+              "available_pu_t": []
+            },
+            
+            // —— 站内储能（仅 type=wind_pv_battery 时必填）——
+            "battery": {
+              "power_wan_kw": null,               // 站内储能额定功率（万千瓦）
+              "energy_wan_kwh": null,             // 站内储能额定能量（万千瓦时）
+              "eta_charge": null,
+              "eta_discharge": null,
+              "self_discharge_per_h": null,
+              "soc_min": null,
+              "soc_max": null,
+              // "soc_initial": null,
+              "cycle_life": null,
+              "capex_power_wan_yuan_per_wan_kw": null,
+              "capex_energy_wan_yuan_per_wan_kwh": null,
+              "om_ratio_per_year": null,
+              "can_provide_hot_reserve": true
+            },
+            
+            // —— 站内抽蓄（仅 type=wind_pv_pumped 时必填）——
+            "pumped_hydro": {
+              "p_nom_wan_kw": null,               // 发电/抽水共用装机（万千瓦）
+              "energy_wan_kwh": null,             // 等效储能容量（万千瓦时）
+              "eta_gen": null,
+              "eta_pump": null,
+              "pump_duration_h": null,
+              "soc_min": null,
+              "soc_max": null,
+              "fom_wan_yuan_per_wan_kw_year": null
+            },
+            
+            // —— 并网点约束 ——
+            "static": {
+              "grid_export_max_wan_kw": null,     // 对外净输出功率上限（万千瓦）
+              "allow_grid_charge": false          // 是否允许从电网购电为站内储能充电（PDF 中为 false）
+            },
+            
+            "timeseries": {
+              "maintenance_t": []                 // 站内整体可用状态（0/1），若分设备检修则细化到子块
+            }
+          }
+        ]
+      },
+
+      // ==================== 氢储能 =====================
+      "hydrogen": {
+        "units": [
+          {
+            "uid": null,
+            
+            "static": {
+              // —— 电解槽（标量，约束系数/目标系数）——
+              "electrolyzer_power_wan_kw": null,       // 电解槽额定功率（万千瓦）
+              "electrolyzer_p_min_ratio": null,        // 电解槽最小运行功率率，典型 0.2
+              "electrolyzer_efficiency_kg_per_wan_kwh": null, // 单位电量制氢量（kg/万千瓦时）
+              "electrolyzer_life_wan_kwh": null,       // 电解槽寿命周期内允许累计制氢侧电量（万千瓦时）
+              "electrolyzer_replacement_cost_wan_yuan": null, // 电解槽单次整体更换成本（万元）
+              
+              // —— 储氢罐（标量，约束系数）——
+              "tank_capacity_kg": null,                // 储氢容量（kg）
+              "tank_sot_min": null,                    // 储氢状态下限（标幺），典型 0.05
+              "tank_sot_max": null,                    // 储氢状态上限（标幺）
+              // "tank_sot_initial": null,                // 初始储氢状态（标幺）
+              "tank_self_discharge_per_h": null,       // 储氢每小时损失率
+              
+              // —— 燃料电池（标量，约束系数/目标系数）——
+              "fuelcell_power_wan_kw": null,           // 燃料电池额定发电功率（万千瓦）
+              "fuelcell_efficiency_kwh_per_kg": null, // 单位氢耗发电量（千瓦时/kg）
+              "fuelcell_life_wan_kwh": null,           // 燃料电池寿命周期内允许累计发电量（万千瓦时）
+              "fuelcell_replacement_cost_wan_yuan": null, // 燃料电池单次整体更换成本（万元）
+              
+              // —— 固定运维（标量，目标函数系数）——
+              "fom_electrolyzer_wan_yuan_per_wan_kw_year": null,
+              "fom_tank_wan_yuan_per_kg_year": null,
+              "fom_fuelcell_wan_yuan_per_wan_kw_year": null
+            },
+            
+            "timeseries": {
+              "available_t": []                        // 氢储能整体可用状态（0/1），若分设备检修可下沉
+            }
+          }
+        ]
+      },
+
+      // ==================== 压缩空气储能 =================
+      "caes": {
+        "units": [{
+          "uid": null,
+          "power_wan_kw": null,
+          "energy_wan_kwh": null,
+          "static": {
+            "eta_charge": null,
+            "eta_discharge": null,
+            "soc_min": null,
+            "soc_max": null,
+            // "soc_initial": null,
+            "om_power_wan_yuan_per_wan_kw_year": null,
+            "om_energy_wan_yuan_per_wan_kwh_year": null,
+            "vom_charge_wan_yuan_per_wan_kwh": null,
+            "vom_discharge_wan_yuan_per_wan_kwh": null,
+            "fuel_consumption_per_wan_kwh": null,  // 补燃式单位放电耗气量
+            "fuel_price_wan_yuan_per_unit": null
+          },
+          "timeseries": {
+            "available_t": []
+          }
+        }]
+      },
+
+      // ==================== 电池储能 ====================
+      "battery": {
+        "units": [
+          {
+            "uid": "2030海南储能_#1",
+            "power_wan_kw": null,            // 额定功率（万千瓦）
+            "energy_wan_kwh": null,          // 额定能量（万千瓦时）
+            "static": {
+              "eta_charge": null,            // 充电效率（单程）
+              "eta_discharge": null,         // 放电效率（单程）
+              "self_discharge_per_h": null,
+              "soc_min": null,
+              "soc_max": null,
+              // "soc_initial": null,
+              "cycle_life": null,
+              "capex_power_wan_yuan_per_wan_kw": null,
+              "capex_energy_wan_yuan_per_wan_kwh": null,
+              "om_ratio_per_year": null,
+              "replacement_factor": null,
+              "can_provide_hot_reserve": true,
+              "reserve_duration_h": null,
+              "om_power_wan_yuan_per_wan_kw_year": null,      // 固定运维成本口径
+              "om_energy_wan_yuan_per_wan_kwh_year": null
+            },
+            "timeseries": {
+              "available_t": []              // 可用状态（0/1），默认全1
+            }
+          }
+        ]
+      },
+
+      // ==================== 抽水蓄能 ====================
+      "pumped_hydro": {
+        "units": [
+          {
+            "uid": "琼中抽蓄_#1",
+            "p_nom_wan_kw": null,        // 发电/抽水共用装机
+            "energy_wan_kwh": null,          // 等效储能容量（万千瓦时）
+            "static": {
+              "eta_gen": null,
+              "eta_pump": null,
+              "soc_min": null,
+              "soc_max": null,
+              "fom_wan_yuan_per_wan_kw_year": null,
+              "pump_mode": "fixed_speed",   // fixed_speed / variable_speed
+              "pump_p_min_ratio": null     // 变速抽水最小功率率
+              // "pump_duration_h": null       // 满功率抽水时长，便于校核 energy
+            },
+            "timeseries": {
+              "maintenance_t": []
+            }
+          }
+        ]
+      },
+
+      // ==================== 需求响应 ====================
+      "demand_response": {
+         "companies": [
+            {
+              "uid": "企业A_可转移",                 // 企业/资源唯一标识
+              "type": "shift",                      // 类型：shift=可转移，cut=可削减
+              "static": {
+                "max_potential_wan_kw": null,          // 响应最大潜力（万千瓦），企业级功率上限
+                "min_response_duration_h": null,         // 每次响应最低持续时长（h）
+                "max_response_duration_h": null,         // 每次响应最高持续时长（h），防止无限期调用
+                
+                "cost_wan_yuan_per_wan_kwh": null,     // 单位调用电量成本（万元/万千瓦时）
+                "fixed_om_wan_yuan": null,             // 平台/通信/计量等固定运维成本（万元/年）
+                
+                // —— 仅 type="shift" 时启用 ——
+                "max_shift_window_h": null,              // 允许转移的最大时间范围（h），对应PDF的 T_shift_max
+                // 可选：若各企业允许的转移目标时段不同，可增加 shift_target_mask_t 二维0/1，
+                // 但通常用 max_shift_window_h + available_t 即可约束
+                
+                // —— 仅 type="cut" 时启用 ——
+                "annual_cut_max_yi_kwh": null,         // 年度最大削减电量（亿千瓦时）
+                "daily_cut_max_yi_kwh": null          // 单日最大削减电量（亿千瓦时），对应PDF的单日约束
+              },
+              "timeseries": {
+                "available_t": []                   // 8760点可用时段：1=可响应，0=不可响应
+              }
+            }
+          ]
+        },
+
+      // ==================== 备用需求 ====================
+      "reserve_requirement": {
+        "static": {
+          "hot_ratio": null,                 // 热备用比例（如0.10）
+          "cold_ratio": null,                // 冷备用比例（如0.05）
+          "basis": "weekly_max_load"         // 备用计算基准
+        },
+        "timeseries": {
+          "weekly_max_load_wan_kw": []       // 与需求响应共用，53点
+        }
+      }
+    }
+  ],
+
+  // ==================== 跨节点互联（多节点时启用） ====================
+  "inter_zonal": {
+    "lines": [
+      {
+        "from_zone": "海口",
+        "to_zone": "三亚",
+        "capacity_fwd_wan_kw": null,         // 正向容量（万千瓦）
+        "capacity_rev_wan_kw": null,         // 反向容量（万千瓦）
+        "loss_rate": null                    // 网损率
+      }
+    ],
+    "inter_provincial_schedule": {
+      "schedules": [
+        {
+          "channel_id": "测试通道",
+          "from_zone": "海南",
+          "to_zone": "外部",
+          "power_wan_kw_t": []               // 8760点计划送受电（万千瓦），正=受入，负=送出
+        }
+      ]
+    }
+  }
+}

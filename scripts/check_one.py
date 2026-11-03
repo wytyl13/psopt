@@ -5,7 +5,7 @@
 @Author  : weiyutao
 @File    : check_one.py
 """
-
+import os
 import sys
 from pathlib import Path
 from typing import List
@@ -27,6 +27,8 @@ from src.models import (
     build_storage, 
     build_load_and_dr
 )
+
+os.makedirs("output", exist_ok=True)
 
 BUILDS = {
     "coal": build_coal, 

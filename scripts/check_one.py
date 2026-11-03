@@ -45,8 +45,6 @@ BUILDS = {
 
 N = 24
 
-# 要核对的模块名，改这里，可多个：["coal", "gas"]
-
 
 def truncate(obj, T):
     if isinstance(obj, dict): return {k: truncate(v, T) for k, v in obj.items()}
@@ -72,5 +70,6 @@ def main(models: List[str]):
 
 
 if __name__ == "__main__":
+    # 要核对的模块名，改这里，可多个：["coal", "gas"]
     models = ["coal"]
     main(models)

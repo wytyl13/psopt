@@ -1,11 +1,12 @@
-
 # psopt: 电力系统生产模拟优化工具
 
 ## 项目简介
+
 `psopt` 是一套基于 Python 3.10 的电力系统时序生产模拟优化框架，严格对应《大区域电力系统综合运行成本优化模型》PDF 的数学建模要求。
 支持煤、气、核、水、风、光、光热、一体化、电池、抽蓄、氢储能、CAES、需求响应、备用与碳排放约束，内置 5 阶段求解策略以应对 8760 小时全量 MILP 的求解困难。
 
 ## 目录结构
+
 ```
 psopt/
 ├── main.py                          # 主入口：串联数据加载、5阶段求解、结果输出
@@ -69,7 +70,7 @@ psopt/
 │   │   ├── __init__.py
 │   │   ├── rolling_window.py        # 滚动窗口切片与边界传递
 │   │   └── strategy.py              # 5阶段求解总控
-│   │    
+│   │  
 │   └── solution/                    # 【6】结果处理层
 │       ├── __init__.py
 │       ├── extractor.py             # 变量提取
@@ -101,21 +102,26 @@ psopt/
 ```
 
 ## 安装依赖
+
 ```bash
 pip install gurobipy numpy pandas pyyaml openpyxl pytest
 ```
+
 Gurobi 需单独配置许可证。
 
 ## 运行
+
 ```bash
 python main.py
 ```
 
 ## 数据契约
+
 数据以 JSONC（JSON with comments）形式组织，结构详见 `docs/schemas/psopt_data_v1.0.jsonc`。
 字段定义与类型提示在 `src/data/contract.py` 中维护。
 
 ## 求解流程
+
 1. **阶段 1**：LP 体检，快速判断可行性。
 2. **阶段 2**：336h 窗口 / 168h 步长的滚动 MILP，生成全年启停框架。
 3. **阶段 3**：固定启停，求全年 LP。
@@ -123,7 +129,6 @@ python main.py
 5. **阶段 5**：全年 LP 终检 + 物理校验 + 报表输出。
 
 ## 已知注意事项
+
 - `models/load.py` 与 `models/network.py` 中 `actual_load` 和 `P_shed` 的索引方式为 `(t,)`，使用时请写 `var[(t,)]`，切勿写 `var[t]`。
 - `simulation/strategy.py` 当前以煤电变量为例演示阶段间变量状态传递，若要覆盖全部启停变量（气电、核电、光热汽轮机等），需在 `stage2`、`stage3`、`stage4` 中扩展遍历列表。
-
-

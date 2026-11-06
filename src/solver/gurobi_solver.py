@@ -28,6 +28,32 @@ class GurobiAdapter(BaseSolver):
         self.env.start()
         self.model = gp.Model(env=self.env)
 
+
+    def get_num_vars(self) -> int:
+        """
+        返回当前模型变量总数。
+
+        Gurobi 惰性更新，查询属性前须先刷新，否则读到旧值。
+        """
+        self.model.update()
+        return self.model.NumVars
+
+
+    def write_lp(self, path: str) -> None:
+        """
+        将模型导出为 LP 文件（write 按扩展名识别格式，导出前自动刷新）。
+        """
+        self.model.write(path)
+
+
+    def get_num_constrs(self) -> int:
+        """
+        返回当前模型约束总数（查询前先刷新）。
+        """
+        self.model.update()
+        return self.model.NumConstrs
+
+
     def add_var(self, name: str, lb: float, ub: float, vtype: str) -> Any:
         # 映射变量类型
         if vtype == 'C':
@@ -43,6 +69,7 @@ class GurobiAdapter(BaseSolver):
         var = self.model.addVar(lb=lb, ub=ub, vtype=g_type, name=name)
         return var
 
+
     def add_constr(self, lhs: Any, sense: str, rhs: Any, name: str = "") -> Any:
         # 根据 sense 生成 Gurobi 的约束
         if sense == "<=":
@@ -55,6 +82,7 @@ class GurobiAdapter(BaseSolver):
             raise ValueError(f"未知的约束符号: {sense}")
         return constr
 
+
     def set_objective(self, expr: Any, sense: str) -> None:
         if sense.lower() == "minimize":
             self.model.setObjective(expr, GRB.MINIMIZE)
@@ -63,11 +91,13 @@ class GurobiAdapter(BaseSolver):
         else:
             raise ValueError(f"未知的优化方向: {sense}")
 
+
     def relax_integers(self) -> None:
         # 遍历模型中的所有变量，修改其 VType 属性为连续变量
         for v in self.model.getVars():
             if v.VType in (GRB.BINARY, GRB.INTEGER):
                 v.VType = GRB.CONTINUOUS
+
 
     def solve(self, options: Optional[Dict[str, Any]] = None) -> str:
         if options:
@@ -86,12 +116,15 @@ class GurobiAdapter(BaseSolver):
         }
         return status_map.get(self.model.Status, "UNKNOWN")
 
+
     def get_value(self, var: Any) -> float:
         return var.X
+
 
     def set_bounds(self, var: Any, lb: float, ub: float) -> None:
         var.LB = lb
         var.UB = ub
+
 
     def set_vtype(self, var: Any, vtype: str) -> None:
         vtype_map = {'C': GRB.CONTINUOUS, 'B': GRB.BINARY, 'I': GRB.INTEGER}

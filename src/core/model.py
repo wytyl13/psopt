@@ -33,12 +33,13 @@ class Model:
         Returns:
             None
         """
-        self.solver = solver
+        self.solver: BaseSolver = solver
         self.env = env or Env()
         
         self._vars: Dict[str, Union[Var, Dict[tuple, Var]]] = {} # 登记所有建出来的变量
         self._constrs: List[Constr] = [] # 登记所有加进来的约束
         self._binary_var_names: List[str] = [] # 登记所有二进制变量名称
+
 
     def add_var(
         self, 
@@ -94,6 +95,7 @@ class Model:
                 self._vars[name] = var_dict
             return var_dict
 
+
     def add_constr(self, constr: Constr, name: str = "") -> None:
         """添加约束到模型。
 
@@ -111,6 +113,7 @@ class Model:
         self.solver.add_constr(lhs_solver, constr.sense, rhs_solver, name)
         self._constrs.append(constr)
 
+
     def set_objective(self, expr: Expr, sense: str = "minimize") -> None:
         """设置目标函数。
 
@@ -123,6 +126,7 @@ class Model:
         """
         self.solver.set_objective(expr._solver_object, sense)
 
+
     def solve(self, options: Optional[dict] = None) -> str:
         """执行求解。
 
@@ -134,6 +138,7 @@ class Model:
         """
         return self.solver.solve(options)
 
+
     def relax_integers(self) -> None:
         """松弛模型中的所有整数变量为连续变量。
 
@@ -141,6 +146,7 @@ class Model:
             None
         """
         self.solver.relax_integers()
+
 
     def get_var(self, name: str) -> Union[Var, Dict[tuple, Var]]:
         """根据名称获取已注册的变量对象。
@@ -155,6 +161,7 @@ class Model:
             raise KeyError(f"模型中不存在名为 {name} 的变量组")
         return self._vars[name]
 
+
     def get_value(self, var: Var) -> float:
         """获取变量的求解结果（需在 solve 之后调用）。
 
@@ -165,6 +172,7 @@ class Model:
             float: 变量当前取值。
         """
         return self.solver.get_value(var._solver_object)
+
 
     def fix(self, var: Var, value: float) -> None:
         """固定变量取值（上下界同设为 value）。
@@ -178,6 +186,7 @@ class Model:
         """
         self.solver.set_bounds(var._solver_object, value, value)
 
+
     def unfix(self, var: Var) -> None:
         """解除固定，恢复变量创建时的原始上下界。
 
@@ -188,6 +197,7 @@ class Model:
             None
         """
         self.solver.set_bounds(var._solver_object, var.lb, var.ub)
+
 
     def set_vtype(self, var: Var, vtype: str) -> None:
         """修改变量类型。
@@ -201,6 +211,7 @@ class Model:
         """
         self.solver.set_vtype(var._solver_object, vtype)
 
+
     def get_binary_var_names(self) -> List[str]:
         """返回所有按 vtype='B' 创建的变量组名。
 
@@ -208,3 +219,19 @@ class Model:
             List[str]: 二进制变量组名列表。
         """
         return self._binary_var_names
+    
+    @property
+    def num_vars(self) -> int:
+        """当前模型变量总数（转求解器）。"""
+        return self.solver.get_num_vars()
+    
+    
+    @property
+    def num_constrs(self) -> int:
+        """当前模型约束总数（转求解器）。"""
+        return self.solver.get_num_constrs()
+
+
+    def write_lp(self, path: str) -> None:
+        """导出 LP 文件（转求解器）。"""
+        self.solver.write_lp(path)

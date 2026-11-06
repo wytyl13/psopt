@@ -14,6 +14,29 @@ class BaseSolver(ABC):
     """
 
     @abstractmethod
+    def get_num_vars(self) -> int:
+        """
+        [抽象方法] 返回当前模型变量总数
+        """
+        pass
+    
+    
+    @abstractmethod
+    def write_lp(self, path: str) -> None:
+        """
+        [抽象方法] 将模型导出为 LP 文件。
+        """
+        pass
+
+    @abstractmethod
+    def get_num_constrs(self) -> int:
+        """
+        [抽象方法] 返回当前模型约束总数。
+        """
+        pass
+
+
+    @abstractmethod
     def add_var(self, name: str, lb: float, ub: float, vtype: str) -> Any:
         """
         [抽象方法] 添加变量。

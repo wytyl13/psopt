@@ -97,48 +97,39 @@ def build_system_constraints(model: Model, sys_data: dict, all_zones_data: dict)
                 break
             max_load_w = weekly_max_load[w_idx]
             
-            # 对于该周内的每个时刻，备用容量必须满足基于该周最大负荷算出的阈值
+            # ─────────────────────────────────────────────────────────────────────────────
+            # 2.2 系统备用容量需求：包含总备用、热备用（煤电和气电）和冷备用（煤电和气电）
+            # ─────────────────────────────────────────────────────────────────────────────
             req_hot = hot_ratio * max_load_w if hot_ratio else 0.0
             req_cold = cold_ratio * max_load_w if cold_ratio else 0.0
-            req_total = req_hot + req_cold
-            
+
             for t in range(start_t, end_t):
-                # 汇总热备用
+
+                # 汇总热备用：煤电、气电的 R_hot 变量（机组层已约束上限 P+R≤P_max·u ）
                 hot_res_expr = 0.0
-                # 煤电热备用 (如果有定义，这里简化按 P_max - P 计算)
-                # 为保证接口对接畅通，我们直接利用已知变量构建表达式
-                P_coal = model.get_var("P_coal")
-                u_coal = model.get_var("u_coal")
+                R_hot_coal = model.get_var("R_hot_coal")
                 for unit in zone.get("coal", {}).get("units", []):
-                    p_nom = unit["p_nom_wan_kw"]
-                    p_max = p_nom * (1 - unit["static"]["p_max_derate_ratio_nonheating"])
-                    hot_res_expr = hot_res_expr + p_max * u_coal[unit["uid"], t] - P_coal[unit["uid"], t]
-                    
-                # 气电热备用
+                    hot_res_expr = hot_res_expr + R_hot_coal[unit["uid"], t]
+
+                # 气电热备用（同煤电，待修改）
                 P_gas = model.get_var("P_gas")
                 u_gas = model.get_var("u_gas")
                 for unit in zone.get("gas", {}).get("units", []):
                     p_nom = unit["p_nom_wan_kw"]
                     p_max = p_nom * (1 - unit["static"]["p_max_derate_ratio_nonheating"])
                     hot_res_expr = hot_res_expr + p_max * u_gas[unit["uid"], t] - P_gas[unit["uid"], t]
-                    
-                # 汇总冷备用
+
+                # 汇总冷备用：煤电、期待你的 R_cold 变量（机组层已排除在线与检修）
                 cold_res_expr = 0.0
+                R_cold_coal = model.get_var("R_cold_coal")
                 for unit in zone.get("coal", {}).get("units", []):
-                    p_nom = unit["p_nom_wan_kw"]
-                    cold_res_expr = cold_res_expr + p_nom * (1 - u_coal[unit["uid"], t])
-                    
+                    cold_res_expr = cold_res_expr + R_cold_coal[unit["uid"], t]
+                
+                # 气电冷备用（同煤电，待修改）
                 for unit in zone.get("gas", {}).get("units", []):
                     p_nom = unit["p_nom_wan_kw"]
                     cold_res_expr = cold_res_expr + p_nom * (1 - u_gas[unit["uid"], t])
 
-                # 约束：总备用 >= 总需求
-                model.add_constr(
-                    hot_res_expr + cold_res_expr >= req_total,
-                    name=f"sys_res_total_{zone_id}_{w_idx}_{t}"
-                )
-                # 约束：冷备用 >= 冷备用需求
-                model.add_constr(
-                    cold_res_expr >= req_cold,
-                    name=f"sys_res_cold_{zone_id}_{w_idx}_{t}"
-                )
+                model.add_constr(hot_res_expr >= req_hot, name=f"sys_res_hot_{zone_id}_{w_idx}_{t}") # Math: 系统热备用容量约束 \quad \sum_{i} R^{hot}_{i,t}\ \ge\ D^{hot}_{p,w}=r^{hot}_{p}\cdot L^{max}_{p,w},\ \forall t\in w（热备用（旋转备用）：在线机组（煤电、气电、库容水电、抽蓄、电池）提供，同一周内各时段统一热备用下限；Word 段1122 原式）
+                model.add_constr(cold_res_expr >= req_cold, name=f"sys_res_cold_{zone_id}_{w_idx}_{t}") # Math: 系统冷备用容量约束 \quad \sum_{i\in煤电} R^{cold}_{i,t}+\sum_{i\in气电} R^{cold}_{i,t}\ \ge\ D^{cold}_{p,w}=r^{cold}_{p}\cdot L^{max}_{p,w},\ \forall t\in w（冷备用仅由煤电、气电提供；Word 段1130 原式）
+

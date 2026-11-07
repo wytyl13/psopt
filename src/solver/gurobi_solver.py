@@ -1,8 +1,14 @@
-# src/psopt/solver/gurobi_adapter.py
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
 """
+@Time    : 2026/11/07 16:32
+@Author  : niyilong and weiyutao
+@File    : gurobi_solver.py
+
 本模块提供 Gurobi 求解器的具体适配器实现。
 基于 gurobipy 库。
 """
+
 
 from typing import Any, Dict, Optional
 from .base import BaseSolver
@@ -18,43 +24,86 @@ except ImportError:
 class GurobiAdapter(BaseSolver):
     """Gurobi 求解器适配器。"""
 
-    def __init__(self):
+    def __init__(self, mip_gap: Optional[float] = None, log_file: Optional[str] = None,
+                 console_log: bool = True):
+        """初始化 Gurobi 环境与模型容器。
+
+        Args:
+            mip_gap (Optional[float]): MIP 相对容差；None 用 Gurobi 默认。
+            log_file (Optional[str]): 求解日志文件路径；None 关闭日志。
+
+        Returns:
+            None
+        """
+        super().__init__(mip_gap)
         if not GUROBI_AVAILABLE:
             raise ImportError("未安装 gurobipy，请先执行 `pip install gurobipy` 并在系统中配置 Gurobi 许可证。")
-        
-        # 初始化 Gurobi 环境与模型容器
+
+        # 初始化 Gurobi 环境与模型容器；日志参数全部在 env.start() 前设置——
+        # 该阶段 setParam 不产生终端回显（model 级设置回显与否与时机有关，不可靠）
         self.env = gp.Env(empty=True)
-        self.env.setParam("OutputFlag", 0) # 默认关闭详细的求解日志，如有需要可开启
+        if log_file:
+            self.env.setParam("LogFile", log_file)
+            if not console_log:
+                self.env.setParam("LogToConsole", 0)
+            self.env.setParam("OutputFlag", 1)
+        else:
+            self.env.setParam("OutputFlag", 0)  # 默认关闭详细的求解日志
+        if self.mip_gap is not None:
+            self.env.setParam("MIPGap", self.mip_gap)
         self.env.start()
         self.model = gp.Model(env=self.env)
 
+    def set_param(self, key: str, value: Any) -> None:
+        """设置 Gurobi 参数（如 LogToConsole、TimeLimit、MIPGap）。"""
+        self.model.setParam(key, value)
 
     def get_num_vars(self) -> int:
-        """
-        返回当前模型变量总数。
+        """返回当前模型变量总数。
 
         Gurobi 惰性更新，查询属性前须先刷新，否则读到旧值。
+
+        Returns:
+            int: 变量总数。
         """
         self.model.update()
         return self.model.NumVars
 
 
     def write_lp(self, path: str) -> None:
-        """
-        将模型导出为 LP 文件（write 按扩展名识别格式，导出前自动刷新）。
+        """将模型导出为 LP 文件（write 按扩展名识别格式，导出前自动刷新）。
+
+        Args:
+            path (str): 输出文件路径（按扩展名识别格式）。
+
+        Returns:
+            None
         """
         self.model.write(path)
 
 
     def get_num_constrs(self) -> int:
-        """
-        返回当前模型约束总数（查询前先刷新）。
+        """返回当前模型约束总数（查询前先刷新）。
+
+        Returns:
+            int: 约束总数。
         """
         self.model.update()
         return self.model.NumConstrs
 
 
     def add_var(self, name: str, lb: float, ub: float, vtype: str) -> Any:
+        """添加单个变量，返回 Gurobi 原生 Var 对象。
+
+        Args:
+            name (str): 变量名称。
+            lb (float): 变量下界。
+            ub (float): 变量上界。
+            vtype (str): 变量类型 ('C'=连续, 'B'=二进制, 'I'=整数)。
+
+        Returns:
+            Any: Gurobi 原生 Var 对象。
+        """
         # 映射变量类型
         if vtype == 'C':
             g_type = GRB.CONTINUOUS
@@ -71,6 +120,17 @@ class GurobiAdapter(BaseSolver):
 
 
     def add_constr(self, lhs: Any, sense: str, rhs: Any, name: str = "") -> Any:
+        """添加线性约束（按 sense 生成 Gurobi 的比较表达式）。
+
+        Args:
+            lhs (Any): 约束左侧的底层表达式对象。
+            sense (str): 约束符号 ('<=', '>=', '==')。
+            rhs (Any): 约束右侧的底层表达式对象。
+            name (str): 约束名称（辅助调试）。
+
+        Returns:
+            Any: Gurobi 原生约束对象。
+        """
         # 根据 sense 生成 Gurobi 的约束
         if sense == "<=":
             constr = self.model.addConstr(lhs <= rhs, name=name)
@@ -84,6 +144,15 @@ class GurobiAdapter(BaseSolver):
 
 
     def set_objective(self, expr: Any, sense: str) -> None:
+        """设置目标函数。
+
+        Args:
+            expr (Any): 底层表达式对象。
+            sense (str): 优化方向 ('minimize' 或 'maximize')。
+
+        Returns:
+            None
+        """
         if sense.lower() == "minimize":
             self.model.setObjective(expr, GRB.MINIMIZE)
         elif sense.lower() == "maximize":
@@ -93,6 +162,13 @@ class GurobiAdapter(BaseSolver):
 
 
     def relax_integers(self) -> None:
+        """将所有整数/二进制变量松弛为连续变量。
+
+        遍历模型中的所有变量，修改其 VType 属性为连续变量。
+
+        Returns:
+            None
+        """
         # 遍历模型中的所有变量，修改其 VType 属性为连续变量
         for v in self.model.getVars():
             if v.VType in (GRB.BINARY, GRB.INTEGER):
@@ -100,6 +176,16 @@ class GurobiAdapter(BaseSolver):
 
 
     def solve(self, options: Optional[Dict[str, Any]] = None) -> str:
+        """执行求解。
+
+        Gurobi 参数通过 setParam 设置，状态码通过 model.Status 读取。
+
+        Args:
+            options (Optional[Dict[str, Any]]): 求解器参数选项（如 TimeLimit、MIPGap）。
+
+        Returns:
+            str: 求解状态字符串（'OPTIMAL' / 'INFEASIBLE' / 'INF_OR_UNBD' / 'UNBOUNDED' / 'TIME_LIMIT' / 'UNKNOWN'）。
+        """
         if options:
             for key, value in options.items():
                 self.model.setParam(key, value)
@@ -118,14 +204,69 @@ class GurobiAdapter(BaseSolver):
 
 
     def get_value(self, var: Any) -> float:
+        """获取变量在求解后的数值（Gurobi 的 Var 对象通过 .X 属性读取）。
+
+        Args:
+            var (Any): Gurobi 原生变量对象。
+
+        Returns:
+            float: 变量当前取值。
+        """
         return var.X
 
 
+    def get_objval(self) -> Optional[float]:
+        """返回目标函数当前值。
+
+        无可行解（如 INFEASIBLE / TIME_LIMIT 未出解）时属性不存在，返回 None。
+
+        Returns:
+            Optional[float]: 目标值；无可行解时 None。
+        """
+        try:
+            return self.model.ObjVal
+        except (AttributeError, gp.GurobiError):
+            return None
+
+
+    def get_mip_gap(self) -> Optional[float]:
+        """返回 MIP 相对 gap。
+
+        LP 求解无此属性（Gurobi 抛 AttributeError），返回 None。
+
+        Returns:
+            Optional[float]: gap；LP 求解或无可行解时 None。
+        """
+        try:
+            return self.model.MIPGap
+        except (AttributeError, gp.GurobiError):
+            return None
+
+
     def set_bounds(self, var: Any, lb: float, ub: float) -> None:
+        """修改变量上下界（用于固定/解除固定变量）。
+
+        Args:
+            var (Any): Gurobi 原生变量对象。
+            lb (float): 新下界。
+            ub (float): 新上界。
+
+        Returns:
+            None
+        """
         var.LB = lb
         var.UB = ub
 
 
     def set_vtype(self, var: Any, vtype: str) -> None:
+        """修改变量类型（用于五阶段策略中的松弛与恢复）。
+
+        Args:
+            var (Any): Gurobi 原生变量对象。
+            vtype (str): 变量类型 ('C'=连续, 'B'=二进制, 'I'=整数)。
+
+        Returns:
+            None
+        """
         vtype_map = {'C': GRB.CONTINUOUS, 'B': GRB.BINARY, 'I': GRB.INTEGER}
         var.VType = vtype_map[vtype]

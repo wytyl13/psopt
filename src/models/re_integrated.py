@@ -1,9 +1,15 @@
-# src/psopt/models/re_integrated.py
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
 """
+@Time    : 2026/11/07 16:25
+@Author  : niyilong and zhaotianhe
+@File    : re_integrated.py
+
 新能源一体化运行模型构建模块。
 对应 PDF 2.3.3 节。
 包含：站内风光出力分配、储能仅限站内充电约束、对外净出力约束。
 """
+
 from ..core.model import Model
 from ..core.expr import Expr
 
@@ -13,7 +19,10 @@ def build_re_integrated(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         return 0.0
 
     T = sys_data["system"]["periods"]
-    uids = [s["uid"] for s in stations]
+    dt = sys_data["system"]["timestep_h"]
+    # 风光抽在 DataValidator 中拦截，后续在此增加对应构建分支。
+    battery_stations = [s for s in stations if s["type"] == "wind_pv_battery"]
+    uids = [s["uid"] for s in battery_stations]
 
     # 站内风电/光伏的对外输出与充电分配
     P_wind_out = model.add_var("P_fr_wind_out", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=float('inf'), vtype='C')
@@ -24,7 +33,7 @@ def build_re_integrated(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     P_pv_ch = model.add_var("P_fr_pv_ch", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=float('inf'), vtype='C')
     P_pv_curt = model.add_var("P_fr_pv_curt", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=float('inf'), vtype='C')
 
-    # 储能（以电池为主，抽蓄逻辑同理但此处略去抽蓄详细建模以控制篇幅，统一按电池）
+    # 站内电化学储能
     P_es_c = model.add_var("P_fr_es_c", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=float('inf'), vtype='C')
     P_es_d = model.add_var("P_fr_es_d", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=float('inf'), vtype='C')
     E_es = model.add_var("E_fr_es", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=float('inf'), vtype='C')
@@ -36,22 +45,25 @@ def build_re_integrated(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
     total_cost = 0.0
 
-    for st_data in stations:
+    for st_data in battery_stations:
         uid = st_data["uid"]
-        st_type = st_data["type"]
-        
-        # 站内风光参数
         wind = st_data["wind"]
         pv = st_data["pv"]
-        bat = st_data.get("battery", {})
-        
-        # 备注：删除grid_export_max_wan_kw和allow_grid_charge两个变量
-        # grid_export_max = st_data["static"]["grid_export_max_wan_kw"]
-        # allow_grid_charge = st_data["static"].get("allow_grid_charge", False) # 一般为 False
+        bat = st_data["battery"]
+        p_bat = bat["power_wan_kw"]
+        e_bat = bat["energy_wan_kwh"]
+        initial_energy = e_bat * bat["soc_min"]
+        retention = (1 - bat["self_discharge_per_h"]) ** dt
 
         # 固定运维成本
-        total_cost = total_cost + wind.get("om_wan_yuan_per_wan_kw_year", 0.0) * wind["p_nom_wan_kw"]
-        total_cost = total_cost + pv.get("om_wan_yuan_per_wan_kw_year", 0.0) * pv["p_nom_wan_kw"]
+        total_cost = total_cost + wind["om_wan_yuan_per_wan_kw_year"] * wind["p_nom_wan_kw"]
+        total_cost = total_cost + pv["om_wan_yuan_per_wan_kw_year"] * pv["p_nom_wan_kw"]
+        capex = (
+            p_bat * bat["capex_power_wan_yuan_per_wan_kw"]
+            + e_bat * bat["capex_energy_wan_yuan_per_wan_kwh"]
+        )
+        total_cost = total_cost + capex * bat["om_ratio_per_year"]
+        degradation_cost = capex * bat["replacement_factor"] / (2 * e_bat * bat["cycle_life"])
 
         for t in range(T):
             # 风电分配
@@ -66,32 +78,37 @@ def build_re_integrated(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             model.add_constr(P_es_c[uid, t] == P_wind_ch[uid, t] + P_pv_ch[uid, t], name=f"fr_charge_src_{uid}_{t}")
 
             # 储能功率限制
-            model.add_constr(P_es_c[uid, t] <= bat.get("power_wan_kw", 0.0) * u_es_c[uid, t], name=f"fr_ch_max_{uid}_{t}")
-            model.add_constr(P_es_d[uid, t] <= bat.get("power_wan_kw", 0.0) * u_es_d[uid, t], name=f"fr_dis_max_{uid}_{t}")
+            model.add_constr(P_es_c[uid, t] <= p_bat * u_es_c[uid, t], name=f"fr_ch_max_{uid}_{t}")
+            model.add_constr(P_es_d[uid, t] <= p_bat * u_es_d[uid, t], name=f"fr_dis_max_{uid}_{t}")
             model.add_constr(u_es_c[uid, t] + u_es_d[uid, t] <= 1, name=f"fr_ch_dis_mutex_{uid}_{t}")
 
             # 储能 SOC 平衡
             if t == 0:
-                model.add_constr(E_es[uid, t] == P_es_c[uid, t] * bat.get("eta_charge", 0.95) - P_es_d[uid, t] / bat.get("eta_discharge", 0.95), name=f"fr_soc_init_{uid}_{t}")
+                previous_energy = initial_energy
             else:
-                model.add_constr(
-                    E_es[uid, t] == E_es[uid, t-1] * (1 - bat.get("self_discharge_per_h", 0.0)) + P_es_c[uid, t] * bat.get("eta_charge", 0.95) - P_es_d[uid, t] / bat.get("eta_discharge", 0.95),
-                    name=f"fr_soc_bal_{uid}_{t}"
-                )
+                previous_energy = E_es[uid, t-1]
+            model.add_constr(
+                E_es[uid, t] == previous_energy * retention
+                + P_es_c[uid, t] * bat["eta_charge"] * dt
+                - P_es_d[uid, t] * dt / bat["eta_discharge"],
+                name=f"fr_soc_bal_{uid}_{t}"
+            )
             
             # SOC 上下限
-            model.add_constr(E_es[uid, t] >= bat.get("energy_wan_kwh", 0.0) * bat.get("soc_min", 0.0), name=f"fr_soc_min_{uid}_{t}")
-            model.add_constr(E_es[uid, t] <= bat.get("energy_wan_kwh", 0.0) * bat.get("soc_max", 1.0), name=f"fr_soc_max_{uid}_{t}")
+            model.add_constr(E_es[uid, t] >= initial_energy, name=f"fr_soc_min_{uid}_{t}")
+            model.add_constr(E_es[uid, t] <= e_bat * bat["soc_max"], name=f"fr_soc_max_{uid}_{t}")
 
             # 对外出力 = 风电直送 + 光伏直送 + 储能放电
             model.add_constr(P_out[uid, t] == P_wind_out[uid, t] + P_pv_out[uid, t] + P_es_d[uid, t], name=f"fr_out_bal_{uid}_{t}")
             
-            # 并网点限制（删除）
-            # if grid_export_max is not None:
-            #     model.add_constr(P_out[uid, t] <= grid_export_max, name=f"fr_grid_max_{uid}_{t}")
+            # 变动成本
+            total_cost = total_cost + (
+                P_wind_curt[uid, t] * wind["curtail_penalty_wan_yuan_per_wan_kwh"]
+                + P_pv_curt[uid, t] * pv["curtail_penalty_wan_yuan_per_wan_kwh"]
+                + (P_es_c[uid, t] + P_es_d[uid, t]) * degradation_cost
+            ) * dt
 
-            # 弃电惩罚
-            total_cost = total_cost + P_wind_curt[uid, t] * wind.get("curtail_penalty_wan_yuan_per_wan_kwh", 0.0)
-            total_cost = total_cost + P_pv_curt[uid, t] * pv.get("curtail_penalty_wan_yuan_per_wan_kwh", 0.0)
+        # 调度周期末储能量恢复至初始水平。
+        model.add_constr(E_es[uid, T-1] == initial_energy, name=f"fr_soc_final_{uid}")
 
     return total_cost

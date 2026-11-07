@@ -39,6 +39,8 @@ class RollingWindow:
                 break
             
             windows.append((start, end))
+            if end == self.total_periods:
+                break
             start += self.step_size
             
         return windows

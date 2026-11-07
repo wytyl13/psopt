@@ -4,6 +4,14 @@
 @Time    : 2026/11/03 16:49
 @Author  : weiyutao
 @File    : check_one.py
+
+单模块 LP 核对脚本：逐模块构建、导出 LP 并核对变量组/约束族/目标段结构。
+
+用法：改 __main__ 处 models 列表（BUILDS 的键，可多个），然后运行
+  python scripts/check_one.py
+每模块输出三项：变量组明细（与 NumVars 互核）、LP 约束族行数
+（对手算预期表 EXPECTED_CONSTRS）、目标段结构（EXPECTED_OBJECTIVE：
+变量族进出、零成本变量、二次项归属）。
 """
 import os
 import sys
@@ -30,6 +38,11 @@ from src.models import (
 
 os.makedirs("output", exist_ok=True)
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 模块常量表（构建函数 / 约束族预期 / 目标段预期）
+# ─────────────────────────────────────────────────────────────────────────────
+
 BUILDS = {
     "coal": build_coal, 
     "gas": build_gas, 
@@ -49,10 +62,19 @@ N = 24
 EXPECTED_CONSTRS = {
     "coal": {
         "coal_logic": 288, "coal_mutex": 288, "coal_maint": 288,
+        # 检修优化：288=12台×24h（maintenance_day 全>0），mt_once=12 每台1条，
+        # heat_run/nomaint=24=1台供暖机组（海口新厂#1）×1月窗24个供暖小时（日历已按MATLAB同步）
+        "coal_m_def": 288, "coal_mt_allow": 288, "coal_mt_once": 0,
+        "coal_heat_run": 24, "coal_heat_nomaint": 24,
         "coal_pmin": 288, "coal_pmax": 288,
         "coal_ramp_up": 288, "coal_ramp_down": 288,
         "coal_cold_off": 288, "coal_cold_maint": 288,
         "coal_min_up": 212, "coal_min_down": 212,
+    },
+    # 24h、1 分区、4 家全 cut：削减上限 4×24、日/年限额各 4、负荷等式+失负荷边界各 24
+    "load": {
+        "dr_cut_max": 96, "dr_daily_max": 4, "dr_annual_max": 4,
+        "load_balance": 24, "shed_bound": 24,
     },
 }
 
@@ -60,19 +82,42 @@ EXPECTED_CONSTRS = {
 EXPECTED_OBJECTIVE = {
     "coal": {
         "appear": ["P_coal", "u_coal", "y_st_coal", "y_sd_coal"],
-        "forbid": ["R_hot_coal", "R_cold_coal"],
+        "forbid": ["R_hot_coal", "R_cold_coal", "m_coal", "v_mt_coal"],
         "quad": ["P_coal"],
+    },
+    # actual_load 被等式钉住，不进成本；P_shed/P_dr_cut 各一族线性成本
+    "load": {
+        "appear": ["P_shed", "P_dr_cut"],
+        "forbid": ["actual_load"],
+        "quad": [],
     },
 }
 
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 时序截取工具
+# ─────────────────────────────────────────────────────────────────────────────
+
 def truncate(obj, T):
+    """长度等于全年的时序截到 N，其余结构递归。
+
+    Args:
+        obj: 任意结构的数据（dict / list / 标量）。
+        T (int): 全年长度（8760），仅该长度的 list 被截断。
+
+    Returns:
+        截断后的同结构数据。
+    """
     if isinstance(obj, dict): return {k: truncate(v, T) for k, v in obj.items()}
     if isinstance(obj, list):
         return obj[:N] if len(obj) == T else [truncate(v, T) for v in obj]
     return obj
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 核对函数（变量组 / 约束族 / 目标段）
+# ─────────────────────────────────────────────────────────────────────────────
 
 def report_var_groups(model: Model, name):
     """按变量组打印数量，与变量总数互核。
@@ -185,11 +230,25 @@ def check_objective(name, lp_path):
 
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 命令行入口
+# ─────────────────────────────────────────────────────────────────────────────
+
 def main(models: List[str]):
+    """逐模块构建模型、导出 LP 并执行三项核对。
+
+    Args:
+        models (List[str]): 要核对的模块名列表（BUILDS 的键）。
+
+    Returns:
+        None: 明细直接打印到控制台。
+    """
     # 读取数据
     raw = DataLoader(r"examples/psopt_data_1030_已填充_标注版(1).json", is_local_dev=True).load()
     T = raw["system"]["periods"]
+    heating_annual = raw["system"]["timeseries"]["is_heating_t"] # 年度供暖日历，检修开工可行集按全年算，不随 N 截
     raw = truncate(raw, T)
+    raw["system"]["timeseries"]["is_heating_t"] = heating_annual
     raw["system"]["periods"] = N
     DataValidator(raw, models=models).validate()
 

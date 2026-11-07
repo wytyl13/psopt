@@ -105,6 +105,7 @@ psopt/
 
 ```bash
 pip install gurobipy numpy pandas pyyaml openpyxl pytest
+pip install -r requirements.txt
 ```
 
 Gurobi 需单独配置许可证。
@@ -114,6 +115,27 @@ Gurobi 需单独配置许可证。
 ```bash
 python main.py
 ```
+
+全系统脚本（构建全部模块，两种模式）：未同步单元测试tests
+
+```bash
+python scripts/run_full.py --mode solve --horizon 336 --win 336 --step 168 --mip-gap 0.05 --solver gurobi   # 五阶段求解（首次建议短跑验证）
+python scripts/run_full.py --mode solve --horizon 720 --win 336 --step 168 --mip-gap 0.05 --solver gurobi
+python scripts/run_full.py --mode solve                                     # 全年 8760，耗时长
+python scripts/run_full.py --mode lp --horizon 720                          # 导出 LP 文件
+python scripts/run_full.py --mode solve --mip-gap 0.01 --solver copt        # 可选：MILP 容差（默认 0.05）、求解器（默认 gurobi）
+```
+
+求解器日志实时写入 `output/solve_*.log`，不打印终端（COPT 例外，终端无法静默）。
+
+求解耗时基准（2026-11-07；模型规模 336h/720h：变量 105900，二进制 48048，约束 175367）：
+
+| 求解器 | gap | 求解周期 | 第二阶段滑动窗口大小 | 第二阶段滑动步长 |                                                                求解时长                                                                |
+| :----: | :--: | :------: | :------------------: | :--------------: | :------------------------------------------------------------------------------------------------------------------------------------: |
+| gurobi | 0.05 |   336h   |         336         |       168       |                    总：54.8s，阶段1：4.6s，阶段2：窗口1/1 35.2s（gap 0.03%），阶段3：2.2s，阶段4：0.0s，阶段5：1.2s                    |
+|  copt  | 0.05 |   336h   |         336         |       168       |                   总：140.9s，阶段1：28.1s，阶段2：窗口1/1 77.0s（gap 4.60%），阶段3：2.3s，阶段4：0.0s，阶段5：1.7s                   |
+| gurobi | 0.05 |   720h   |         336         |       168       |    总：249.8s，阶段1：10.5s，阶段2：窗口1/4 49.8s 窗口2/4 70.7s 窗口3/4 41.4s 窗口 4/4 34.4s 阶段3：2.6s，阶段4：0.0s，阶段5：2.3s    |
+|  copt  | 0.05 |   720h   |         336         |       168       | 总：小时级，阶段1：131.0s，阶段2：窗口1/4 分钟级 窗口2/4 分钟级 窗口3/4 分钟级 窗口 4/4 34.4s阶段3：分钟级，阶段4：0.0s，阶段5：分钟级 |
 
 ## 数据契约
 

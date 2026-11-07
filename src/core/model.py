@@ -139,6 +139,19 @@ class Model:
         return self.solver.solve(options)
 
 
+    def set_param(self, key: str, value) -> None:
+        """设置求解器参数（如 LogToConsole、TimeLimit），转发给适配器。
+
+        Args:
+            key (str): 参数名，按各求解器原生命名传递。
+            value: 参数值。
+
+        Returns:
+            None
+        """
+        self.solver.set_param(key, value)
+
+
     def relax_integers(self) -> None:
         """松弛模型中的所有整数变量为连续变量。
 
@@ -172,6 +185,24 @@ class Model:
             float: 变量当前取值。
         """
         return self.solver.get_value(var._solver_object)
+
+
+    def get_objval(self) -> Optional[float]:
+        """获取目标函数当前值（需在 solve 之后调用，转求解器）。
+
+        Returns:
+            Optional[float]: 目标值；无可行解时 None。
+        """
+        return self.solver.get_objval()
+
+
+    def get_mip_gap(self) -> Optional[float]:
+        """获取 MIP 相对 gap（转求解器）。
+
+        Returns:
+            Optional[float]: gap；LP 求解或无可行解时 None。
+        """
+        return self.solver.get_mip_gap()
 
 
     def fix(self, var: Var, value: float) -> None:
@@ -233,5 +264,12 @@ class Model:
 
 
     def write_lp(self, path: str) -> None:
-        """导出 LP 文件（转求解器）。"""
+        """导出 LP 文件（转求解器）。
+
+        Args:
+            path (str): 输出文件路径（按扩展名识别格式）。
+
+        Returns:
+            None
+        """
         self.solver.write_lp(path)

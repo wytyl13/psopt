@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 @Time    : 2026/11/03 19:42
-@Author  : niyilong and weiyutao
+@Author  : niyilong, zhaotianhe and weiyutao
 @File    : validator.py
 
 本模块负责严格校验前端传入的 JSON 数据是否完全符合 v1.0 数据契约。
@@ -40,7 +40,7 @@ class DataValidator:
         # 煤电供暖期标记：coal 模块读取的系统级时序
         if self._want("coal"):
             self._check_curve(sys_data.get("timeseries", {}).get("is_heating_t", []),
-                              "01", "system.timeseries.is_heating_t 供暖期标记")
+                              "01", "system.timeseries.is_heating_t 供暖期标记", expected=8760)
 
         # 2. 遍历所有 Zone 进行校验
         for zone in self.data.get("zones", []):
@@ -70,6 +70,7 @@ class DataValidator:
             raise DataValidationError(f"数值非法: {msg} 只允许 0/1。")
         if kind == "nn" and arr and min(arr) < -1e-9:
             raise DataValidationError(f"数值非法: {msg} 存在负值（最小 {min(arr)}）。")
+
 
     def _check_number(self, value: Any, msg: str, lo: float = None, hi: float = None, integer: bool = False) -> None:
         """校验数值：非 None、有限数（拦 NaN/Inf/字符串/布尔）、值域 [lo,hi]（None 端不查），integer 时须为整数。"""
@@ -137,6 +138,9 @@ class DataValidator:
             "p_min_ratio_nonheating":          (0.0, 1.0, False),
             "p_max_derate_ratio_heating":      (0.0, 1.0, False),
             "p_max_derate_ratio_nonheating":   (0.0, 1.0, False),
+            "heating_unit":                    (0, 1, True),
+            "maint_year":                      (1900, 2200, True),
+            "maintenance_day":                 (0.0, None, False),
         }
         for unit in zone.get("coal", {}).get("units", []):
             uid = unit.get("uid", "未知机组")
@@ -151,7 +155,11 @@ class DataValidator:
                 if static[ratio] + static[derate] > 1 + 1e-9:
                     raise DataValidationError(
                         f"数值越界: [{zone_id}] 煤电 {uid} {label} {ratio}+{derate} 超过 1。")
-            self._check_curve(unit.get("timeseries", {}).get("maintenance_t", []), "01", f"[{zone_id}] 煤电 {uid} 检修计划")
+            # 交叉：年度检修所属年份须等于仿真年度
+            if static["maint_year"] != self.data["system"]["year"]:
+                raise DataValidationError(
+                    f"数值越界: [{zone_id}] 煤电 {uid} maint_year={static['maint_year']}"
+                    f" 与仿真年度 system.year={self.data['system']['year']} 不一致。")
 
 
     def _check_gas(self, zone: dict, zone_id: str) -> None:
@@ -160,20 +168,62 @@ class DataValidator:
             self._check_not_none(unit.get("p_nom_wan_kw"), f"[{zone_id}] 气电 {uid} 装机容量")
             static = unit.get("static", {})
             self._check_not_none(static.get("ramp_up_wan_kw_per_h"), f"[{zone_id}] 气电 {uid} 爬坡率")
+            self._check_number(static.get("heating_unit"), f"[{zone_id}] 气电 {uid} heating_unit",
+                               lo=0, hi=1, integer=True)
             self._check_curve(unit.get("timeseries", {}).get("maintenance_t", []), "01", f"[{zone_id}] 气电 {uid} 检修计划")
 
 
     def _check_biomass(self, zone: dict, zone_id: str) -> None:
         for unit in zone.get("biomass", {}).get("units", []):
             uid = unit.get("uid", "未知机组")
-            self._check_not_none(unit.get("p_nom_wan_kw"), f"[{zone_id}] 生物质 {uid} 装机容量")
+            p_nom = unit.get("p_nom_wan_kw")
+            static = unit.get("static", {})
+            required = [
+                "p_min_ratio_heating", "p_min_ratio_nonheating",
+                "p_max_derate_ratio_heating", "p_max_derate_ratio_nonheating",
+                "fuel_cost_wan_yuan_per_wan_kwh", "fom_wan_yuan_per_wan_kw_year",
+                "annual_energy_max_yi_kwh", "startup_cost_wan_yuan",
+                "shutdown_cost_wan_yuan", "min_up_h", "min_down_h",
+            ]
+
+            self._check_not_none(p_nom, f"[{zone_id}] 生物质 {uid} 装机容量")
+            for name in required:
+                self._check_not_none(static.get(name), f"[{zone_id}] 生物质 {uid} 参数 {name}")
             self._check_curve(unit.get("timeseries", {}).get("maintenance_t", []), "01", f"[{zone_id}] 生物质 {uid} 检修计划")
 
 
+            if p_nom <= 0:
+                raise DataValidationError(f"[{zone_id}] 生物质 {uid} 装机容量须大于 0。")
+            for suffix in ("heating", "nonheating"):
+                p_min_ratio = static[f"p_min_ratio_{suffix}"]
+                p_max_ratio = 1 - static[f"p_max_derate_ratio_{suffix}"]
+                if not 0 <= p_min_ratio <= p_max_ratio <= 1:
+                    raise DataValidationError(f"[{zone_id}] 生物质 {uid} 出力比例上下限非法。")
+            for name in (
+                "fuel_cost_wan_yuan_per_wan_kwh", "fom_wan_yuan_per_wan_kw_year",
+                "annual_energy_max_yi_kwh", "startup_cost_wan_yuan", "shutdown_cost_wan_yuan",
+            ):
+                if static[name] < 0:
+                    raise DataValidationError(f"[{zone_id}] 生物质 {uid} 参数 {name} 不能为负。")
+            if static["min_up_h"] < 1 or static["min_down_h"] < 1:
+                raise DataValidationError(f"[{zone_id}] 生物质 {uid} 最小启停时间须大于等于 1。")
+
+
     def _check_nuclear(self, zone: dict, zone_id: str) -> None:
+        # 核电基础连续出力模型的必填参数及合法范围；档位细化参数暂不校验。
+        fields = {
+            "p_min_ratio": (1e-12, 1.0),
+            "ramp_up_wan_kw_per_h": (0.0, None),
+            "ramp_down_wan_kw_per_h": (0.0, None),
+            "fuel_cost_wan_yuan_per_wan_kwh": (0.0, None),
+            "fom_wan_yuan_per_wan_kw_year": (0.0, None),
+        }
         for unit in zone.get("nuclear", {}).get("units", []):
             uid = unit.get("uid", "未知机组")
-            self._check_not_none(unit.get("p_nom_wan_kw"), f"[{zone_id}] 核电 {uid} 装机容量")
+            self._check_number(unit.get("p_nom_wan_kw"), f"[{zone_id}] 核电 {uid} 装机容量", lo=1e-12)
+            static = unit.get("static", {})
+            for key, (lo, hi) in fields.items():
+                self._check_number(static.get(key), f"[{zone_id}] 核电 {uid} 参数 {key}", lo=lo, hi=hi)
             self._check_curve(unit.get("timeseries", {}).get("maintenance_t", []), "01", f"[{zone_id}] 核电 {uid} 检修计划")
 
 
@@ -184,37 +234,68 @@ class DataValidator:
             self._check_not_none(unit.get("type"), f"[{zone_id}] 水电 {uid} 类型 (ror/res)")
             self._check_curve(unit.get("timeseries", {}).get("forced_output_wan_kw_t", []), "nn", f"[{zone_id}] 水电 {uid} 强迫出力")
             self._check_curve(unit.get("timeseries", {}).get("expected_output_wan_kw_t", []), "nn", f"[{zone_id}] 水电 {uid} 预想出力")
+            self._check_curve(unit.get("timeseries", {}).get("avg_output_wan_kw_t", []), "nn",f"[{zone_id}] 水电 {uid} 平均出力")
 
             # 库容式：弃水惩罚、调节周期值域、period_energy 期数与非负
             if unit.get("type") == "res":
                 static = unit.get("static", {})
                 self._check_not_none(static.get("curtail_water_penalty_wan_yuan_per_wan_kwh"), f"[{zone_id}] 水电 {uid} 弃水惩罚")
                 regulation = static.get("regulation_period")
-                if regulation not in ("season", "month", "week"):
+                if regulation not in ("day","season", "month", "week"):
                     raise DataValidationError(
-                        f"[{zone_id}] 库容水电 {uid} regulation_period 非法：{regulation}（只允许 season/month/week）")
-                n = 4 if regulation == "season" else 12 if regulation == "month" else -(-self.periods // 168)
-                self._check_curve(unit.get("timeseries", {}).get("period_energy_wan_kwh", []), "nn",
-                                  f"[{zone_id}] 库容水电 {uid} period_energy_wan_kwh（{regulation}）", expected=n)
+                        f"[{zone_id}] 库容水电 {uid} regulation_period 非法：{regulation}（只允许 day/season/month/week）")
 
 
     def _check_renewable(self, zone: dict, zone_id: str) -> None:
-        for farm in zone.get("wind", {}).get("farms", []):
-            uid = farm.get("uid", "未知风场")
-            self._check_not_none(farm.get("p_nom_wan_kw"), f"[{zone_id}] 风电 {uid} 装机")
-            self._check_curve(farm.get("timeseries", {}).get("available_t", []), "nn", f"[{zone_id}] 风电 {uid} 出力曲线")
+        for res_type, label in (("wind", "风电"), ("pv", "光伏")):
+            for farm in zone.get(res_type, {}).get("farms", []):
+                uid = farm.get("uid", f"未知{label}")
+                p_nom = farm.get("p_nom_wan_kw")
+                static = farm.get("static", {})
+                available_t = farm.get("timeseries", {}).get("available_t", [])
 
-        for farm in zone.get("pv", {}).get("farms", []):
-            uid = farm.get("uid", "未知光伏")
-            self._check_not_none(farm.get("p_nom_wan_kw"), f"[{zone_id}] 光伏 {uid} 装机")
-            self._check_curve(farm.get("timeseries", {}).get("available_t", []), "nn", f"[{zone_id}] 光伏 {uid} 出力曲线")
+                self._check_not_none(p_nom, f"[{zone_id}] {label} {uid} 装机")
+                self._check_not_none(static.get("om_wan_yuan_per_wan_kw_year"), f"[{zone_id}] {label} {uid} 固定运维成本")
+                self._check_not_none(static.get("curtail_penalty_wan_yuan_per_wan_kwh"), f"[{zone_id}] {label} {uid} 弃电惩罚成本")
+                self._check_curve(available_t, "nn", f"[{zone_id}] {label} {uid} 最大可用功率")
+
+                if p_nom is not None and available_t and max(available_t) > p_nom + 1e-6:
+                    raise DataValidationError(
+                        f"数值非法: [{zone_id}] {label} {uid} 最大可用功率超过装机容量 {p_nom}。"
+                    )
 
 
     def _check_csp(self, zone: dict, zone_id: str) -> None:
         for unit in zone.get("csp", {}).get("units", []):
             uid = unit.get("uid", "未知光热")
-            self._check_not_none(unit.get("p_nom_wan_kw"), f"[{zone_id}] 光热 {uid} 装机")
+            p_nom = unit.get("p_nom_wan_kw")
+            static = unit.get("static", {})
+            required = [
+                "solar_multiple", "thermal_to_power_efficiency", "dni_ref_w_per_m2",
+                "tes_capacity_wan_kwh", "tes_charge_max_wan_kw", "tes_discharge_max_wan_kw",
+                "tes_charge_efficiency", "tes_discharge_efficiency", "tes_heat_loss_per_h",
+                "tes_soc_min", "tes_soc_max", "turbine_p_min_ratio",
+                "ramp_up_wan_kw_per_h", "ramp_down_wan_kw_per_h",
+                "fom_wan_yuan_per_wan_kw_year", "vom_wan_yuan_per_wan_kwh",
+            ]
+
+            self._check_not_none(p_nom, f"[{zone_id}] 光热 {uid} 装机")
+            for name in required:
+                self._check_not_none(static.get(name), f"[{zone_id}] 光热 {uid} 参数 {name}")
             self._check_curve(unit.get("timeseries", {}).get("dni_w_per_m2_t", []), "nn", f"[{zone_id}] 光热 {uid} DNI曲线")
+
+
+            if not 0 < static["thermal_to_power_efficiency"] <= 1:
+                raise DataValidationError(f"[{zone_id}] 光热 {uid} 热电转换效率须在 (0, 1] 内。")
+            if not 0 < static["tes_charge_efficiency"] <= 1 or not 0 < static["tes_discharge_efficiency"] <= 1:
+                raise DataValidationError(f"[{zone_id}] 光热 {uid} 储热充放效率须在 (0, 1] 内。")
+            if not 0 <= static["tes_soc_min"] < static["tes_soc_max"] <= 1:
+                raise DataValidationError(f"[{zone_id}] 光热 {uid} 储热 SOC 上下限非法。")
+
+            p_min = p_nom * static["turbine_p_min_ratio"]
+            dt = self.data["system"]["timestep_h"]
+            if static["ramp_up_wan_kw_per_h"] * dt < p_min or static["ramp_down_wan_kw_per_h"] * dt < p_min:
+                raise DataValidationError(f"[{zone_id}] 光热 {uid} 爬坡能力小于最小稳定出力，机组无法正常启停。")
 
 
     def _check_re_integrated(self, zone: dict, zone_id: str) -> None:
@@ -222,8 +303,50 @@ class DataValidator:
             uid = station.get("uid", "未知一体化")
             st_type = station.get("type")
             self._check_not_none(st_type, f"[{zone_id}] 一体化 {uid} 类型")
-            self._check_curve(station.get("wind", {}).get("available_t", []), "nn", f"[{zone_id}] 一体化 {uid} 风电曲线")
-            self._check_curve(station.get("pv", {}).get("available_t", []), "nn", f"[{zone_id}] 一体化 {uid} 光伏曲线")
+            if st_type == "wind_pv_pumped":
+                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 风光抽模型尚未实现。")
+            if st_type != "wind_pv_battery":
+                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 类型不支持: {st_type}")
+
+            for name, label in (("wind", "风电"), ("pv", "光伏")):
+                resource = station.get(name, {})
+                p_nom = resource.get("p_nom_wan_kw")
+                available_t = resource.get("available_t", [])
+                self._check_not_none(p_nom, f"[{zone_id}] 一体化 {uid} {label}装机")
+                self._check_not_none(resource.get("om_wan_yuan_per_wan_kw_year"), f"[{zone_id}] 一体化 {uid} {label}固定运维成本")
+                self._check_not_none(resource.get("curtail_penalty_wan_yuan_per_wan_kwh"), f"[{zone_id}] 一体化 {uid} {label}弃电惩罚成本")
+                self._check_curve(available_t, "nn", f"[{zone_id}] 一体化 {uid} {label}曲线")
+                if p_nom <= 0:
+                    raise DataValidationError(f"[{zone_id}] 一体化 {uid} {label}装机须大于 0。")
+                if resource["om_wan_yuan_per_wan_kw_year"] < 0 or resource["curtail_penalty_wan_yuan_per_wan_kwh"] < 0:
+                    raise DataValidationError(f"[{zone_id}] 一体化 {uid} {label}成本参数不能为负。")
+                if max(available_t) > p_nom + 1e-6:
+                    raise DataValidationError(f"[{zone_id}] 一体化 {uid} {label}最大可用功率超过装机容量。")
+
+            battery = station.get("battery", {})
+            required = [
+                "power_wan_kw", "energy_wan_kwh", "eta_charge", "eta_discharge",
+                "self_discharge_per_h", "soc_min", "soc_max", "cycle_life",
+                "capex_power_wan_yuan_per_wan_kw", "capex_energy_wan_yuan_per_wan_kwh",
+                "om_ratio_per_year", "replacement_factor",
+            ]
+            for name in required:
+                self._check_not_none(battery.get(name), f"[{zone_id}] 一体化 {uid} 电池参数 {name}")
+
+            if battery["power_wan_kw"] <= 0 or battery["energy_wan_kwh"] <= 0 or battery["cycle_life"] <= 0:
+                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 电池功率、容量和循环寿命须大于 0。")
+            if not 0 < battery["eta_charge"] <= 1 or not 0 < battery["eta_discharge"] <= 1:
+                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 电池充放电效率须在 (0, 1] 内。")
+            if not 0 <= battery["self_discharge_per_h"] < 1:
+                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 电池自放电率须在 [0, 1) 内。")
+            if not 0 <= battery["soc_min"] < battery["soc_max"] <= 1:
+                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 电池 SOC 上下限非法。")
+            if battery["capex_power_wan_yuan_per_wan_kw"] < 0 or battery["capex_energy_wan_yuan_per_wan_kwh"] < 0:
+                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 电池投资成本不能为负。")
+            if not 0 < battery["om_ratio_per_year"] < 1 or not 0 < battery["replacement_factor"] < 1:
+                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 电池运维比例和替换系数须在 (0, 1) 内。")
+            if station.get("static", {}).get("allow_grid_charge") is not False:
+                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 不允许从外部电网充电。")
 
 
     def _check_storage(self, zone: dict, zone_id: str) -> None:
@@ -249,17 +372,31 @@ class DataValidator:
         # 抽水蓄能
         for unit in zone.get("pumped_hydro", {}).get("units", []):
             uid = unit.get("uid", "未知抽蓄")
+            static = unit.get("static", {})
             self._check_not_none(unit.get("p_nom_wan_kw"), f"[{zone_id}] 抽蓄 {uid} 装机")
             self._check_not_none(unit.get("energy_wan_kwh"), f"[{zone_id}] 抽蓄 {uid} 容量")
-            self._check_not_none(unit.get("static", {}).get("eta_gen"), f"[{zone_id}] 抽蓄 {uid} 发电效率")
+            self._check_not_none(static.get("eta_gen"), f"[{zone_id}] 抽蓄 {uid} 发电效率")
+            if static.get("pump_mode") == "variable_speed":
+                raise DataValidationError(
+                    f"[{zone_id}] 抽蓄 {uid} 为 variable_speed，当前模型暂不支持；"
+                    "需补充变速抽水最小、最大功率参数 "
+                    "pump_p_min_wan_kw 和 pump_p_max_wan_kw。"
+                )
 
 
     def _check_dr(self, zone: dict, zone_id: str) -> None:
         for comp in zone.get("demand_response", {}).get("companies", []):
             comp_uid = comp.get("uid", "未知企业")
             self._check_not_none(comp.get("type"), f"[{zone_id}] 需求响应 {comp_uid} 类型")
-            self._check_not_none(comp.get("static", {}).get("max_potential_wan_kw"), f"[{zone_id}] 需求响应 {comp_uid} 最大潜力")
-            self._check_curve(comp.get("timeseries", {}).get("available_t", []), "nn", f"[{zone_id}] 需求响应 {comp_uid} 可用时段")
+            potential = comp.get("static", {}).get("max_potential_wan_kw")
+            self._check_not_none(potential, f"[{zone_id}] 需求响应 {comp_uid} 最大潜力")
+            self._check_number(comp.get("static", {}).get("fixed_om_wan_yuan"), f"[{zone_id}] 需求响应 {comp_uid} 固定运维费", lo=0.0)
+            self._check_curve(comp.get("timeseries", {}).get("available_t", []), "01", f"[{zone_id}] 需求响应 {comp_uid} 可用时段")
+            if comp.get("type") == "cut":
+                cut_max = comp.get("timeseries", {}).get("cut_max_wan_kw_t", [])
+                self._check_curve(cut_max, "nn", f"[{zone_id}] 需求响应 {comp_uid} 逐时削减上限")
+                if cut_max and max(cut_max) > potential + 1e-9:
+                    raise DataValidationError(f"数值非法: [{zone_id}] 需求响应 {comp_uid} 逐时削减上限超过潜力（{max(cut_max)} > {potential}）。")
 
 
     def _check_reserve(self, zone: dict, zone_id: str) -> None:

@@ -34,14 +34,12 @@ class Reporter:
         self.T = data["system"]["periods"]
         self.dt = data["system"]["timestep_h"]
 
-    def export_balance_table(self, output_path: str):
-        """把求解结果汇成逐小时电力平衡表（BALANCE_HEADERS 列序）并写 Excel。
 
-        Args:
-            output_path (str): 输出 .xlsx 路径。
+    def build_balance_table(self) -> Dict[str, Any]:
+        """组装逐小时电力平衡表（BALANCE_HEADERS 列序，冻结约定见 DECISIONS 2026-11-07）。
 
         Returns:
-            None: 表格直接写入文件。
+            dict: {"headers": 列名列表, "rows": 行数组列表（每行按列序，长度 T）}。
         """
         sol = self.sol
         T = self.T
@@ -189,10 +187,25 @@ class Reporter:
             row["电力盈亏"] = col["电力不足"][t] + row["旋备缺口"] + row["停备缺口"]
             rows.append(row)
 
-        df = pd.DataFrame(rows, columns=BALANCE_HEADERS)
+        return {"headers": list(BALANCE_HEADERS),
+                "rows": [[r[h] for h in BALANCE_HEADERS] for r in rows]}
+    
+
+    def export_balance_table(self, output_path: str):
+        """把平衡表写 Excel（内容同 build_balance_table）。
+
+        Args:
+            output_path (str): 输出 .xlsx 路径。
+
+        Returns:
+            None: 表格直接写入文件。
+        """
+        table = self.build_balance_table()
+        df = pd.DataFrame(table["rows"], columns=table["headers"])
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
         df.to_excel(output_path, sheet_name="电力平衡表", index=False)
         logger.info(f"电力平衡表已导出至 {output_path}")
+
 
     def compute_summary(self) -> Dict[str, float]:
         """计算系统运行的汇总指标。"""
@@ -231,6 +244,7 @@ class Reporter:
 
         return summary
 
+
     def export_to_excel(self, output_path: str):
         """导出报表到 Excel。"""
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
@@ -247,6 +261,7 @@ class Reporter:
                 df_coal.to_excel(writer, sheet_name="Coal_Generation")
 
         logger.info(f"报表已导出至 {output_path}")
+
 
     def _dict_to_df(self, var_name: str, index_names: list) -> pd.DataFrame:
         """把多维变量字典转成 DataFrame，便于写 Excel。"""

@@ -9,6 +9,26 @@ import re
 from typing import Dict, Any
 import calendar
 
+
+def expand_monthly_hydro(data: Dict[str, Any]) -> None:
+    """水电机组月度出力曲线展开为逐小时：每月各小时取该月的值。"""
+    year = data["system"]["year"]
+    month_hours = [calendar.monthrange(year, m)[1] * 24 for m in range(1, 13)]
+    T = data["system"]["periods"]
+    if sum(month_hours) != T:
+        raise ValueError(f"年份 {year} 展开的全年小时数 {sum(month_hours)} 与 periods {T} 不一致")
+
+    for zone in data["zones"]:
+        for unit in zone.get("hydro", {}).get("units", []):
+            for key in ("avg_output_wan_kw_t", "expected_output_wan_kw_t", "forced_output_wan_kw_t"):
+                curve = unit.get("timeseries", {}).get(key)
+                if curve is None or len(curve) == T:
+                    continue
+                if len(curve) == 12:
+                    unit["timeseries"][key] = [v for v, h in zip(curve, month_hours) for _ in range(h)]
+                else:
+                    raise ValueError(f"[{zone['zone_id']}] 水电 {unit['uid']} {key} 长度须为 12（月度）或 {T}（小时），实际 {len(curve)}")
+
 class DataLoader:
     """数据加载器。"""
 
@@ -27,39 +47,18 @@ class DataLoader:
         text = re.sub(r'//.*', '', text)
         return text
 
-
-    def _expand_monthly_hydro(self, data: Dict[str, Any]) -> None:
-        """水电机组月度出力曲线展开为逐小时：每月各小时取该月的值。"""
-        year = data["system"]["year"]
-        month_hours = [calendar.monthrange(year, m)[1] * 24 for m in range(1, 13)]
-        T = data["system"]["periods"]
-        if sum(month_hours) != T:
-            raise ValueError(f"年份 {year} 展开的全年小时数 {sum(month_hours)} 与 periods {T} 不一致")
-
-        for zone in data["zones"]:
-            for unit in zone.get("hydro", {}).get("units", []):
-                for key in ("avg_output_wan_kw_t", "expected_output_wan_kw_t", "forced_output_wan_kw_t"):
-                    curve = unit.get("timeseries", {}).get(key)
-                    if curve is None or len(curve) == T:
-                        continue
-                    if len(curve) == 12:
-                        unit["timeseries"][key] = [v for v, h in zip(curve, month_hours) for _ in range(h)]
-                    else:
-                        raise ValueError(f"[{zone['zone_id']}] 水电 {unit['uid']} {key} 长度须为 12（月度）或 {T}（小时），实际 {len(curve)}")
-
-
     def load(self) -> Dict[str, Any]:
         """读取并解析文件。"""
         with open(self.file_path, 'r', encoding='utf-8') as f:
             content = f.read()
-            
+
         if self.is_local_dev:
             content = self._strip_comments(content)
-            
+
         try:
             data = json.loads(content)
         except json.JSONDecodeError as e:
             raise ValueError(f"数据解析失败: {e}")
-        
-        self._expand_monthly_hydro(data)
+
+        expand_monthly_hydro(data)
         return data

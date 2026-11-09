@@ -7,6 +7,10 @@ openpyxl>=3.1.0
 # 测试与开发
 pytest>=7.4.0
 
+# 服务层
+fastapi>=0.110.0
+uvicorn>=0.29.0
+
 # 可选求解器（使用 COPT / CPLEX 适配器时才安装）
 pip install coptpy -i https://pypi.org/simple/
 # pip install cplex

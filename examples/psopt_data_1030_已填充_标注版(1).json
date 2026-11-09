@@ -7,7 +7,7 @@
     "hydrology_type": "枯水年",  // 情景标记 枯水年/平水年
     "static": {
       "co2_emission_cap_t": 60000000,  // 碳排放总量约束
-      "re_utilization_target": 0.95,  // 新能源利用率约束，可选如 0.95，省级目标
+      "re_utilization_target": 0.90,  // 新能源利用率约束，可选如 0.95，省级目标
       "adequacy_target": 0.98  // 充裕度目标
     },
     "timeseries": {

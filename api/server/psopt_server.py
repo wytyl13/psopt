@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from api.response import make_response
 from api.routers.psopt_router import router as psopt_router
+from api.routers.maint_router import router as maint_router
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ app.add_middleware(
     allow_methods=["*"], allow_headers=["*"],
 )
 app.include_router(psopt_router)
+app.include_router(maint_router)
 
 
 @app.middleware("http")

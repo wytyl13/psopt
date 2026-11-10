@@ -6,6 +6,9 @@
 
 from .objective import build_objective
 
+# 检修前置模型
+from .maint_plan import solve_maintenance_plan
+
 # 常规电源
 from .coal import build_coal
 from .gas import build_gas
@@ -28,6 +31,7 @@ from .system import build_system_constraints
 
 __all__ = [
     "build_objective",
+    "solve_maintenance_plan",
     "build_coal",
     "build_gas",
     "build_biomass",

@@ -130,6 +130,81 @@ headers 列序：
 
 > 日期、核电、煤电最小技术出力、生物质最小技术出力、气电最小技术出力、水电强迫、煤电可调、生物质可调、气电可调、启停调峰气电、一体化（风光储，无抽水）、水电可调、风电、光伏、光热、电力不足、抽水蓄能、新型储能（电池+氢+压空）、发电曲线、修正后负荷曲线、需求响应、送电曲线、本地负荷、水火备用（含电池抽蓄）、旋转备用、旋备缺口、停备缺口、电力盈亏
 
+## POST /api/maintenance/plan
+
+年度检修规划（检修前置模型），**同步接口**：模型秒级出解，不走任务表，直接返回规划结果；数据校验错在本响应即 400（与主求解任务"校验在后台看 status"不同）。输出经后端回填主数据 JSON 煤电段 `maintenance_day` 后再调主求解接口。
+
+请求体：
+
+```json
+{
+  "data": {
+    "global": {
+      "start_year": 2026,
+      "target_year_index": 1,
+      "n_years": 8,
+      "time_limit_s": 1800.0,
+      "mip_gap": 0.0001
+    },
+    "units": [
+      { "name": "海口电厂新厂_#1", "capacity_wan_kw": 33.0, "participate": true, "fixed_cycle": null }
+    ],
+    "duration_table": [
+      { "cap_lo_wan_kw": 10, "cap_hi_wan_kw": 20, "level_a_days_lo": 32, "level_a_days_hi": 38,
+        "level_c_days_lo": 9, "level_c_days_hi": 12 }
+    ]
+  },
+  "params": { "solver": "gurobi" }
+}
+```
+
+输入字段（结构同 `examples/maint_plan_input.json`，12 台机组全量略）：
+
+| 字段                | 必填 | 说明                                                                                                                                                                 |
+| ------------------- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| data.global         | 是   | 五键全必填：start_year（起始自然年）、target_year_index（取第几年规划，1~8）、n_years（固定 8，两个 A-C-C-C 循环）、time_limit_s（求解时限秒，正）、mip_gap（[0,1)） |
+| data.units          | 是   | 机组列表，至少一台 participate=true；每台四键：name、capacity_wan_kw（万千瓦）、participate（bool）、fixed_cycle（null=优化定，1~4=指定第 k 年 A 级）                |
+| data.duration_table | 是   | 工期插值表，容量档左闭右开、升序不重叠；六键：cap_lo_wan_kw、cap_hi_wan_kw、level_a_days_lo/hi、level_c_days_lo/hi（天）；容量落在区间外取边界值                     |
+| params              | 否   | 整段可省                                                                                                                                                             |
+| params.solver       | 否   | 求解器`gurobi` / `copt`，默认 gurobi                                                                                                                             |
+
+响应（units 12 台节选；plan/workload 数组下标 y-1 对应第 y 年）：
+
+```json
+{
+  "success": true,
+  "message": "ok",
+  "data": {
+    "target_year": 2026,
+    "units": [
+      { "name": "海口电厂新厂_#1", "capacity_wan_kw": 33.0, "level": "C", "days": 19 },
+      { "name": "西南电厂_#1", "capacity_wan_kw": 35.0, "level": "A", "days": 52 }
+    ],
+    "plan": [
+      { "name": "海口电厂新厂_#1", "levels": ["C", "A", "C", "C", "C", "A", "C", "C"], "days": [19, 52, 19, 19, 19, 52, 19, 19] }
+    ],
+    "workload": [
+      { "year": 2026, "q_wan_kw_day": 8253.0, "dev_wan_kw_day": 43.5, "n_level_a": 3 }
+    ],
+    "mean_wan_kw_day": 8296.5,
+    "total_dev_wan_kw_day": 348.0
+  },
+  "timestamp": "2026-11-10T16:00:00.000000"
+}
+```
+
+| 输出字段                               | 说明                                                              |
+| -------------------------------------- | ----------------------------------------------------------------- |
+| target_year                            | 目标年度自然年（start_year + target_year_index − 1）             |
+| units                                  | 目标年度各机组检修等级（A 大修 / C 小修）与工期天数               |
+| plan                                   | 每台 8 年等级与工期（levels、days 等长 8）                        |
+| workload                               | 逐年容量加权检修工作量 q（万千瓦·天）、对 8 年均值偏差、A 级台数 |
+| mean_wan_kw_day / total_dev_wan_kw_day | 8 年均值工作量 / 总绝对偏差（模型目标）                           |
+
+缺键/越界 → 400（message 指明位置，如 `global 缺键: target_year_index`、`units[3]（金海自备发电厂_#4）缺键: capacity_wan_kw`）。
+
+与主求解共用串行锁：若后台正在跑全年求解，本请求排队等待（不拒绝）。
+
 ## 限制
 
 - 任务存内存：服务重启后 task_id 失效，须重新 create

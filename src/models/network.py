@@ -131,7 +131,7 @@ def build_network(model: Model, zone_data: dict, sys_data: dict, all_zones_data:
                     model.add_constr(P_line[name, t] >= -cap_r, name=f"line_r_max_{name}_{t}") # Math: 省内断面容量约束（反向）：\quad P^{line}_{l,t} \ge -\bar{P}^{rev}_{l}
 
 
-        # ── 3.3 汇总分区净受入 ──
+        # ── 3.3 汇总分区净受入 （绘图）──
         for line in lines: # 汇总到当前分区的净受入
             if line["to_zone"] == zone_id:
                 for t in range(T):

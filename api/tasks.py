@@ -23,7 +23,8 @@ class TaskManager:
         self._tasks: Dict[str, Dict[str, Any]] = {}
         self._guard = threading.Lock()  # 任务表读写锁
         # ponytail: 全局锁一次只跑一个求解（license 与内存所限），要并发再改任务队列+并发上限
-        self._solve_lock = threading.Lock()
+        # 公开命名：检修规划同步接口（maint_router）与后台任务共用此锁串行
+        self.solve_lock = threading.Lock()
 
     def submit(self, data: Dict[str, Any], params: Dict[str, Any]) -> str:
         """登记任务并起后台线程求解。
@@ -50,7 +51,7 @@ class TaskManager:
         try:
             os.makedirs("output", exist_ok=True)
             log_file = f"output/solve_{task_id}.log"
-            with self._solve_lock:
+            with self.solve_lock:
                 task.update(status="RUNNING", progress=50, detailed_status="求解中")
                 result = run_optimization(data, log_file=log_file, **params)
             task.update(status="SUCCESS", progress=100, detailed_status="完成", result=result)

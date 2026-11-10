@@ -10,7 +10,9 @@
 """
 
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
+import numpy as np
+import scipy.sparse as sp
 from .base import BaseSolver
 
 try:
@@ -169,6 +171,8 @@ class GurobiAdapter(BaseSolver):
         Returns:
             None
         """
+        # 惰性更新下 getVars() 须先 update 才返回新加变量，否则空列表静默漏松弛
+        self.model.update()
         # 遍历模型中的所有变量，修改其 VType 属性为连续变量
         for v in self.model.getVars():
             if v.VType in (GRB.BINARY, GRB.INTEGER):
@@ -270,3 +274,73 @@ class GurobiAdapter(BaseSolver):
         """
         vtype_map = {'C': GRB.CONTINUOUS, 'B': GRB.BINARY, 'I': GRB.INTEGER}
         var.VType = vtype_map[vtype]
+
+
+    def get_matrix(self) -> Dict[str, Any]:
+        """导出求解矩阵（截断窗口求解模式的操作对象）。
+
+        列序 = addVar 调用顺序（与 Model.add_var 登记顺序一致）；行序 = addConstr 顺序。
+        Gurobi 的 Sense/VType 属性本就返回 '<'/'>'/'=' 与 'C'/'B'/'I' 字符，直接对齐本项目口径。
+
+        Args: 无
+
+        Returns:
+            Dict[str, Any]: {"A": scipy.sparse.csr_matrix (m×n 约束系数),
+                             "rhs": np.ndarray (m,), "sense": np.ndarray (m,) '<'/'>'/'=',
+                             "lb"/"ub": np.ndarray (n,), "vtype": np.ndarray (n,) 'C'/'B'/'I',
+                             "obj": np.ndarray (n,), "obj_offset": float 目标常数项（FOM/折算类，在 ObjCon 不在 obj 向量）,
+                             "var_names": List[str] (n,) 列序变量全名}
+        """
+        self.model.update()
+        vars = self.model.getVars()
+        constrs = self.model.getConstrs()
+        return {
+            "A": sp.csr_matrix(self.model.getA()),
+            "rhs": np.array([c.RHS for c in constrs]),
+            "sense": np.array([c.Sense for c in constrs]),
+            "lb": np.array([v.LB for v in vars]),
+            "ub": np.array([v.UB for v in vars]),
+            "vtype": np.array([v.VType for v in vars]),
+            "obj": np.array([v.Obj for v in vars]),
+            "obj_offset": self.model.ObjCon,
+            "var_names": [v.VarName for v in vars],
+        }
+
+
+    def get_solution(self) -> np.ndarray:
+        """批量取当前解向量（与 get_matrix 的列序对齐；需在 solve 出解后调用）。
+
+        Args: 无
+
+        Returns:
+            np.ndarray: (n,) 全部变量取值。
+        """
+        return np.array(self.model.getAttr("X", self.model.getVars()))
+
+
+    def set_bounds_bulk(self, vars: List[Any], lbs: List[float], ubs: List[float]) -> None:
+        """批量修改变量上下界（用于按整解向量固定全部整数列）。
+
+        Args:
+            vars (List[Any]): Gurobi 原生变量对象列表。
+            lbs (List[float]): 新下界列表（与 vars 等长）。
+            ubs (List[float]): 新上界列表（与 vars 等长）。
+
+        Returns:
+            None
+        """
+        self.model.setAttr("LB", vars, list(lbs))
+        self.model.setAttr("UB", vars, list(ubs))
+
+
+    def set_vtype_bulk(self, vars: List[Any], vtypes: List[str]) -> None:
+        """批量修改变量类型（用于整列松弛/恢复整数性）。
+
+        Args:
+            vars (List[Any]): Gurobi 原生变量对象列表。
+            vtypes (List[str]): 类型列表 'C'/'B'/'I'（与 vars 等长）。
+
+        Returns:
+            None
+        """
+        self.model.setAttr("VType", vars, list(vtypes))

@@ -6,8 +6,9 @@
 @File    : run.py
 
 psopt 算法包唯一入口（服务层与脚本共用）。
-数据 dict 进（JSON 已解析），电力平衡表 dict 出；全流程：
-水电月度展开 → 时序截断 → 校验 → 建模 → 五阶段滚动求解 → 结果提取 → 平衡表组装。
+两个入口：run_optimization 主调度模型（数据 dict 进，电力平衡表 dict 出；
+全流程：水电月度展开 → 时序截断 → 校验 → 建模 → 五阶段滚动求解 → 结果提取 → 平衡表组装）；
+run_maintenance_plan 检修前置模型（检修规划输入 dict 进，规划结果 dict 出）。
 """
 
 import logging
@@ -23,8 +24,10 @@ from src.models import (
     build_coal, build_gas, build_biomass, build_nuclear, build_hydro,
     build_renewable, build_csp, build_re_integrated, build_storage,
     build_load_and_dr, build_network, build_system_constraints,
+    solve_maintenance_plan,
 )
 from src.simulation.strategy import FiveStageStrategy
+from src.simulation.trunc_strategy import TruncWindowStrategy
 from src.solution.extractor import SolutionExtractor
 from src.solution.reporter import Reporter
 
@@ -51,18 +54,20 @@ def _truncate(obj, full: int, n: int):
 
 def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int = 336,
                      step_size: int = 168, mip_gap: float = 0.05, solver: str = "gurobi",
-                     log_file: Optional[str] = None) -> Dict[str, Any]:
-    """全流程求解：数据规范化 → 校验 → 建模 → 五阶段求解 → 电力平衡表。
+                     log_file: Optional[str] = None, mode: str = "annual") -> Dict[str, Any]:
+    """全流程求解：数据规范化 → 校验 → 建模 → 求解 → 电力平衡表。
 
     Args:
         raw (dict): 后端全量数据（JSON 解析结果；水电月度曲线在本函数内展开）。
         horizon (int): 求解时域（小时），默认 8760；小于全年时时序截断，
             供暖日历保持全年长度（检修开工可行集按全年算）。
-        window_size (int): 滚动窗口长度，默认 336。
-        step_size (int): 滚动步长，默认 168。
-        mip_gap (float): MILP 相对容差，默认 0.05。
-        solver (str): 求解器 'gurobi' / 'copt'，默认 gurobi。
+        window_size (int): 滚动窗口长度，默认 336（仅 mode='annual'）。
+        step_size (int): 滚动步长，默认 168（仅 mode='annual'）。
+        mip_gap (float): MILP 相对容差，默认 0.05（仅 mode='annual'）。
+        solver (str): 求解器 'gurobi' / 'copt'，默认 gurobi（mode='trunc' 仅支持 gurobi）。
         log_file (str): 求解日志文件路径；None 关闭日志。
+        mode (str): 求解模式，默认 'annual'（每窗解全年模型的五阶段策略）；
+            'trunc' 为截断窗口求解模式 B（MATLAB trunc 口径，全年 8760h 用）。
 
     Returns:
         dict: 平衡表 {"headers": 列名列表, "rows": 行数组列表}。
@@ -86,15 +91,43 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
                    build_load_and_dr):
             costs.append(fn(model, zone, raw))
         costs.append(build_network(model, zone, raw, raw))  # 返回省间互济惩罚成本（空通道 0.0）
-    build_system_constraints(model, raw, raw)
+    costs.append(build_system_constraints(model, raw, raw))  # 返回备用不足惩罚成本
     build_objective(model, costs)
 
     n_bin = sum(len(model.get_var(n)) for n in model.get_binary_var_names())
     logger.info("模型规模（%dh）：变量 %d（二进制 %d），约束 %d",
                 horizon, model.num_vars, n_bin, model.num_constrs)
 
-    FiveStageStrategy(model, total_periods=horizon, window_size=window_size,
-                      step_size=step_size).run()
+    if mode == "annual":
+        FiveStageStrategy(model, total_periods=horizon, window_size=window_size,
+                          step_size=step_size).run()
+    elif mode == "trunc":
+        if solver != "gurobi":
+            raise ValueError("mode='trunc' 截断窗口求解模式暂只支持 gurobi 后端")
+        TruncWindowStrategy(model).run()
+    else:
+        raise ValueError(f"未知求解模式: {mode}")
 
     sol = SolutionExtractor(model).extract_all()
     return Reporter(sol, raw).build_balance_table()
+
+
+def run_maintenance_plan(raw: Dict[str, Any], solver: str = "gurobi",
+                         log_file: Optional[str] = None) -> Dict[str, Any]:
+    """检修前置模型入口：检修规划输入进，年度检修等级与工期规划结果出。
+
+    Args:
+        raw (dict): 检修规划输入（examples/maint_plan_input.json 结构，
+            输入校验在 models/maint_plan.py::_prepare 内完成）。
+        solver (str): 求解器 'gurobi' / 'copt'，默认 gurobi。
+        log_file (str): 求解日志文件路径；None 关闭日志。
+
+    Returns:
+        dict: 规划结果（units 目标年度安排 / plan 8 年计划 / workload 年度工作量，
+            键见 API.md 检修规划接口）。
+    """
+    # mip_gap 缺键时传 None，_prepare 的定位报错在求解前触发
+    adapter_cls = GurobiAdapter if solver == "gurobi" else CoptAdapter
+    model = Model(solver=adapter_cls(mip_gap=raw.get("global", {}).get("mip_gap"),
+                                     log_file=log_file, console_log=False))
+    return solve_maintenance_plan(model, raw)

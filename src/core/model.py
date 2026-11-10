@@ -263,6 +263,59 @@ class Model:
         return self.solver.get_num_constrs()
 
 
+    # ── 截断窗口求解模式专用接口（转发求解器，详见 BaseSolver 同名方法）──
+
+    def get_matrix(self) -> Dict[str, object]:
+        """导出求解矩阵 A/rhs/sense/lb/ub/vtype/obj/obj_offset/var_names。
+
+        列序 = add_var 调用顺序，约束行序 = add_constr 顺序；截断子模型据此构造。
+
+        Args: 无
+
+        Returns:
+            Dict[str, object]: 求解矩阵各分量（详见 BaseSolver.get_matrix）。
+        """
+        return self.solver.get_matrix()
+
+
+    def get_solution(self) -> list:
+        """批量取当前解向量（与 get_matrix 列序对齐；需在 solve 出解后调用）。
+
+        Args: 无
+
+        Returns:
+            list: (n,) 全部变量取值（numpy 数组）。
+        """
+        return self.solver.get_solution()
+
+
+    def set_bounds_bulk(self, var_list: List[Var], lbs: list, ubs: list) -> None:
+        """批量修改上下界（用于按整解向量固定全部整数列）。
+
+        Args:
+            var_list (List[Var]): 变量对象列表。
+            lbs (list): 新下界列表（与 var_list 等长）。
+            ubs (list): 新上界列表（与 var_list 等长）。
+
+        Returns:
+            None
+        """
+        self.solver.set_bounds_bulk([v._solver_object for v in var_list], lbs, ubs)
+
+
+    def set_vtype_bulk(self, var_list: List[Var], vtypes: list) -> None:
+        """批量修改变量类型（用于整列松弛/恢复整数性）。
+
+        Args:
+            var_list (List[Var]): 变量对象列表。
+            vtypes (list): 类型列表 'C'/'B'/'I'（与 var_list 等长）。
+
+        Returns:
+            None
+        """
+        self.solver.set_vtype_bulk([v._solver_object for v in var_list], vtypes)
+
+
     def write_lp(self, path: str) -> None:
         """导出 LP 文件（转求解器）。
 

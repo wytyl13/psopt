@@ -117,17 +117,29 @@ Gurobi 需单独配置许可证。
 python main.py
 ```
 
-全系统脚本（构建全部模块，两种模式）：未同步单元测试tests
+全系统脚本（构建全部模块，三种模式）：
 
 ```bash
-python scripts/run_full.py --mode solve --horizon 336 --win 336 --step 168 --mip-gap 0.05 --solver gurobi   # 五阶段求解（首次建议短跑验证）
+python scripts/run_full.py --mode solve --horizon 336 --win 336 --step 168 --mip-gap 0.05 --solver gurobi   # 模式 A：五阶段求解，每窗解全年（首次建议短跑验证）
 python scripts/run_full.py --mode solve --horizon 720 --win 336 --step 168 --mip-gap 0.05 --solver gurobi
-python scripts/run_full.py --mode solve                                     # 全年 8760，耗时长
+python scripts/run_full.py --mode solve                                     # 模式 A 全年 8760，耗时长
+python scripts/run_full.py --mode trunc --horizon 8760                      # 模式 B：截断窗口求解，全年 8760 用，断点可续
+python scripts/run_full.py --mode trunc --horizon 8760 --trunc-win 72 --trunc-step 48 --trunc-lookahead 72 --trunc-back 24 --trunc-gap 0.015 --trunc-repair 12   # 可选：窗口参数（此即默认值）
+python scripts/run_full.py --mode trunc --horizon 8760 --no-resume          # 可选：忽略断点从头算（断点在 checkpoints/trunc_{T}h.npz）
 python scripts/run_full.py --mode lp --horizon 720                          # 导出 LP 文件
-python scripts/run_full.py --mode solve --mip-gap 0.01 --solver copt        # 可选：MILP 容差（默认 0.05）、求解器（默认 gurobi）
+python scripts/run_full.py --mode solve --mip-gap 0.01 --solver copt        # 可选：MILP 容差（默认 0.05）、求解器（默认 gurobi；trunc 仅支持 gurobi）
 ```
 
 求解器日志实时写入 `output/solve_*.log`，不打印终端（COPT 例外，终端无法静默）。
+
+gap 参数生效范围（两模式的 LP 阶段均无 gap 概念，求到最优）：
+
+| 参数                          | 生效的 MILP 求解                                          | 不生效                                                       |
+| ----------------------------- | --------------------------------------------------------- | ------------------------------------------------------------ |
+| `--mip-gap`（solve 模式）   | 阶段 2 滚动窗口 MILP、阶段 4 热点重优化 MILP              | 阶段 1/3/5 为纯 LP                                           |
+| `--trunc-gap`（trunc 模式） | 检修阶段 MILP、滚动窗口子模型 MILP、切负荷修复子模型 MILP | 全周期 LP 两处为纯 LP；`--mip-gap` 在 trunc 模式下不起作用 |
+
+trunc 结束时报的 `gap_bound =（最终目标 − LP 下界）/ 最终目标` 是计算值（衡量整条流程离理论最优的距离），不是求解器设置。
 
 求解耗时基准（2026-11-07；模型规模 336h/720h：变量 105900，二进制 48048，约束 175367）：
 
@@ -137,7 +149,7 @@ python scripts/run_full.py --mode solve --mip-gap 0.01 --solver copt        # �
 |  copt  | 0.05 |   336h   |         336         |       168       |                   总：140.9s，阶段1：28.1s，阶段2：窗口1/1 77.0s（gap 4.60%），阶段3：2.3s，阶段4：0.0s，阶段5：1.7s                   |
 | gurobi | 0.05 |   720h   |         336         |       168       |    总：249.8s，阶段1：10.5s，阶段2：窗口1/4 49.8s 窗口2/4 70.7s 窗口3/4 41.4s 窗口 4/4 34.4s 阶段3：2.6s，阶段4：0.0s，阶段5：2.3s    |
 |  copt  | 0.05 |   720h   |         336         |       168       | 总：小时级，阶段1：131.0s，阶段2：窗口1/4 分钟级 窗口2/4 分钟级 窗口3/4 分钟级 窗口 4/4 34.4s阶段3：分钟级，阶段4：0.0s，阶段5：分钟级 |
-| gurobi | 0.05 |   8760h   |         336         |       168       |    总：249.8s，阶段1：2902.4s，阶段2：窗口1/4 49.8s 窗口2/4 70.7s 窗口3/4 41.4s 窗口 4/4 34.4s 阶段3：2.6s，阶段4：0.0s，阶段5：2.3s    |
+| gurobi | 0.05 |  8760h  |         336         |       168       |   总：249.8s，阶段1：2902.4s，阶段2：窗口1/4 49.8s 窗口2/4 70.7s 窗口3/4 41.4s 窗口 4/4 34.4s 阶段3：2.6s，阶段4：0.0s，阶段5：2.3s   |
 |  copt  | 0.05 |   720h   |         336         |       168       | 总：小时级，阶段1：小时级，阶段2：窗口1/4 小时级 窗口2/4 小时级 窗口3/4 小时级 窗口 4/4 34.4s阶段3：小时级，阶段4：0.0s，阶段5：小时级 |
 
 ## 数据契约

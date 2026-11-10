@@ -12,7 +12,7 @@
   检修状态 m 与检修开工标志 v_mt（唯一真决策）
 - 约束族：启停逻辑与互斥、检修开工窗口与供暖期配合、出力上下限、
   爬坡、最小连续启停、冷备用上限
-- 成本段：固定运维、燃料（二次）、启停、排放
+- 成本段：固定运维、燃料（A′ 分段线性）、启停、排放
 
 对应文档：
 - Word《全部模型汇总-1106(5)》2.1 常规电源经济运行模型 → 煤电运行模型；
@@ -89,7 +89,12 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     m_coal = model.add_var("m_coal", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=1.0, vtype='C') # 检修状态m由v决定，v是二值变量，且全年只能有一个时刻为1，所以m即便是连续变量其最终也是二值形式
     v_mt_coal = model.add_var("v_mt_coal", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=1.0, vtype='B') # 检修开工标志：1=本小时开始检修（唯一真决策，全年至多一个 1）
 
+    # 周期前初态（决策变量）：连续即可——t=0 启停逻辑等式 u[0]-u_init=y_st-y_sd 右边∈{-1,0,1} 传递整性；不进 strategy 二进制组
+    u_init = model.add_var("u_init_coal", index_set=uids, lb=0.0, ub=1.0, vtype='C') # 周期前运行状态
+    P_init = model.add_var("P_init_coal", index_set=uids, lb=0.0, ub=float('inf'), vtype='C') # 周期前出力，万kW
+
     total_cost = 0.0
+    coal_rate = {} # 折线煤耗表达式（吨标煤/h，键 (uid,t)）：system.py 碳帽煤电段取用（×co2_factor_t_per_t_coal 即 CO₂，MATLAB CO2_th 同口径）
     
     annual = min(8760, len(is_heating_t)) # 年度供暖前缀和（供暖机组检修开工集合判定用）
     prefix = [0] # 前面n小时里的供暖小时总数
@@ -135,11 +140,44 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         )
 
 
+        # ─────────────────────────────────
+        # 3.11 煤耗二次曲线与分段线性化：ax^2+bx+c
+        # ─────────────────────────────────
+        # 3.11.1 凸性检查：
+        if fuel_a <= 0:
+            raise ValueError(f"煤电 {uid} fuel_a={fuel_a} ≤ 0：曲线非凸，分段线性化前提不成立")
+        
+        # 3.11.2 折线预计算：出力区间取供暖/非供暖两态包络（机组级固定，不逐小时重建），等分 5 段
+        p_lo = p_nom * min(st["p_min_ratio_heating"], st["p_min_ratio_nonheating"])
+        p_hi = p_nom * (1 - min(st["p_max_derate_ratio_heating"], st["p_max_derate_ratio_nonheating"]))
+        dP = (p_hi - p_lo) / 5.0
+        if dP <= 0:
+            raise ValueError(f"煤电 {uid} 出力区间退化：p_lo={p_lo}, p_hi={p_hi}")
+        node_p = [p_lo + dP * k for k in range(6)]                                # 6 节点出力，万kW
+        node_b = [fuel_a * p * p + fuel_b * p + fuel_c for p in node_p]           # 节点煤耗，万吨标煤/h
+        seg_slope = [(node_b[k + 1] - node_b[k]) / dP for k in range(5)]          # 段价=弦斜率，万吨标煤/(h·万kW)
+        
+        # 3.11.3 δ 变量：第 k 段出力用量（0 ≤ δ_k ≤ 段宽），与 P 一起被求解；连续变量，不进 strategy 二进制组
+        delta = model.add_var(
+            f"delta_coal_{uid}",
+            index_set=[(uid, k, t) for k in range(5) for t in range(T)],
+            lb=0.0, ub=dP, vtype='C'
+        )
+
+
+        # ── 3.11.4 初态边界（t=0 供暖态对应的出力区间）：初态为决策变量，须约束在合法出力区间内 ──
+        h0 = is_heating_t[0]
+        P_min0 = p_nom * (h0 * st["p_min_ratio_heating"] + (1 - h0) * st["p_min_ratio_nonheating"])
+        P_max0 = p_nom * (1 - (h0 * st["p_max_derate_ratio_heating"] + (1 - h0) * st["p_max_derate_ratio_nonheating"]))
+        model.add_constr(P_init[(uid,)] >= P_min0 * u_init[(uid,)], name=f"coal_init_pmin_{uid}") # Math: 初态下限 \quad P^{init}_{i}\ge P^{min}_{i,0}\cdot u^{init}_{i}
+        model.add_constr(P_init[(uid,)] <= P_max0 * u_init[(uid,)], name=f"coal_init_pmax_{uid}") # Math: 初态上限 \quad P^{init}_{i}\le P^{max}_{i,0}\cdot u^{init}_{i}
+
+
         # ── 3.2 构建年度固定运维成本：──
         fom = st["fom_wan_yuan_per_wan_kw_year"] * p_nom * T / 8760 # Math: 成本1：固定运维成本（全年只计算一次，检修期间依然存在）C^{FOM}{i} = c^{FOM}{i} \cdot P^{cap}_{i}⋅ T / 8760
         total_cost = total_cost + fom
-        
-        
+
+
         # ── 3.3 构建检修开工掩码 ──
         L = math.ceil(24 * maintenance_day) # 检修工期折时段数（Δt=1h，ceil 不截短）
         if L > 0:
@@ -155,7 +193,10 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
             # ── 3.4 构建时序约束：启停、启停互斥、计划检修、出力上下限（考虑供暖期和热备用容量）、向上向下爬坡、最小连续开机停机、冷备用容量 ──
             # ── 冷、热备用容量下限在系统层中全系统备用总和下限（冷备用率*周最大负荷），机组层只设置备用上限 ──
-            u_prev = u[uid, t-1] if t > 0 else 0.0 # 字典的键取值可以省略元组，u[(uid, t)] 等价于 u[uid, t]，设置 u[uid, -1] = 0
+
+            # 初始状态停机状态变为决策变量、把出力定位连续变量
+            # u_prev = u[uid, t-1] if t > 0 else 0.0 # 原固定停机初态（DECISIONS 2026-11-04，已被决策变量取代）
+            u_prev = u[uid, t-1] if t > 0 else u_init[(uid,)] # 字典的键取值可以省略元组，u[(uid, t)] 等价于 u[uid, t]；周期前取初态决策变量 u_init
             model.add_constr(u[uid, t] - u_prev == y_st[uid, t] - y_sd[uid, t], name=f"coal_logic_{uid}_{t}") # Math: 约束1：启停逻辑\quad u_{i,t}-u_{i,t-1}=y^{st}_{i,t}-y^{sd}_{i,t}（i 代表机组编号uid，跨分区唯一）
             model.add_constr(y_st[uid, t] + y_sd[uid, t] <= 1, name=f"coal_mutex_{uid}_{t}") # Math: 约束2：启停互斥 \quad y^{st}_{i,t}+y^{sd}_{i,t}\le1
 
@@ -168,8 +209,9 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
                 model.add_constr(v_mt_coal[uid, t] <= window_mask[t], name=f"coal_mt_allow_{uid}_{t}") # Math: 约束3.2：检修开工窗口限制\quad v^{mt}_{i,t}\le mask_{i,t}（供暖机组整块避开采暖期，mask是考虑供暖期之后的全周期的检修开工状态掩码）
                 model.add_constr(u[uid, t] <= 1 - m_coal[uid, t], name=f"coal_maint_{uid}_{t}") # Math: 约束3.3：检修约束\quad u_{i,t}\le1-m_{i,t}（m 为决策变量，开工时点由模型优化）
                 if heating_unit and is_heating_t[t]:
-                    model.add_constr(m_coal[uid, t] <= 0, name=f"coal_heat_nomaint_{uid}_{t}") # Math: 约束3.4：供暖期禁检修\quad m_{i,t}\le 0
-            
+                    model.add_constr(m_coal[uid, t] <= 0, name=f"coal_heat_nomaint_{uid}_{t}") # Math: 约束3.4（核对为强等于0）：供暖期禁检修\quad m_{i,t}\le 0
+
+
             if heating_unit and is_heating_t[t]:
                 model.add_constr(u[uid, t] >= 1, name=f"coal_heat_run_{uid}_{t}") # Math: 约束3.5：供暖期强制开机\quad u_{i,t}\ge 1（heating_unit=1 且供暖期 t 须开机）
 
@@ -178,10 +220,12 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             P_min = p_nom * (h * st["p_min_ratio_heating"] + (1 - h) * st["p_min_ratio_nonheating"]) # Math: 最小出力计算：P^{min}_{i,t}=p_{nom}*(h_{t}⋅P^{min,rate,H}_i+(1-h_t)⋅P^{min,rate,N}_i)（h 表示供暖还是非供暖，H 表示供暖，N表示非供暖，rate表示最小出力率）
             P_max = p_nom * (1 - (h * st["p_max_derate_ratio_heating"] + (1 - h) * st["p_max_derate_ratio_nonheating"])) # Math: 最大出力计算：P^{max}_{i,t}=p_{nom}*(1-(h_t⋅P^{max,derate,H}_i+(1-h_t)⋅P^{max,derate,N}_i))（derate表示受阻率，其余同最小出力计算）
             
-            model.add_constr(P[uid, t] >= P_min * u[uid, t], name=f"coal_pmin_{uid}_{t}") # Math: 约束4：出力上下限 (考虑供暖期) \quad P^{min}_{i,t}⋅u_{i,t}\le P_{i,t}\le P^{max}_{i,t}⋅u_{i,t}-R^{hot}_{i,t}
+            model.add_constr(P[uid, t] >= P_min * u[uid, t], name=f"coal_pmin_{uid}_{t}") # Math: 约束4：出力上下限 (考虑供暖期、热备用) \quad P^{min}_{i,t}⋅u_{i,t}\le P_{i,t}\le P^{max}_{i,t}⋅u_{i,t}-R^{hot}_{i,t}
             model.add_constr(P[uid, t] + R_hot[uid, t] <= P_max * u[uid, t], name=f"coal_pmax_{uid}_{t}")
+            model.add_constr(P[uid, t] == node_p[0] * u[uid, t] + sum(delta[uid, k, t] for k in range(5)), name=f"coal_pwl_def_{uid}_{t}") # Math: 约束4.1：分段出力定义 \quad P_{i,t}=P^{node0}_{i}\,u_{i,t}+\sum_{k=1}^{5}\delta_{i,k,t}（δ 为各段用量；P 与 δ 一起求解，此式锁死两边防虚报；凸+求最小 ⇒ δ 自动顺序填段，无需 z/SOS2，依据 doc/煤耗二次曲线与分段线性化.md 2.1）
 
-            P_prev = P[uid, t-1] if t > 0 else 0.0 # 首小时爬坡不受限
+            # P_prev = P[uid, t-1] if t > 0 else 0.0 # 原固定零出力初态（已被决策变量取代）
+            P_prev = P[uid, t-1] if t > 0 else P_init[(uid,)] # 周期前取初态决策变量 P_init，t=0 爬坡经大 M 式自然生效
             # model.add_constr(P[uid, t] - P_prev <= ramp_up * u_prev + start_up_delta * y_st[uid, t], name=f"coal_ramp_up_{uid}_{t}") # Math: 约束5：向上爬坡约束（正常运行受爬坡率限制，启动时受启动功率变化率限制）\quad P_{i,t}-P_{i,t-1}\le R^{up}_i⋅ u_{i,t-1}+\Delta^{st}_i⋅ y^{st}_{i,t}（R^{up}_i为向上爬坡率，\Delta^{st}_i为启动功率变化量start\_up_delta）——已废弃：MATLAB 11-07 删启停有效不等式，改大 M
             # model.add_constr(P_prev - P[uid, t] <= ramp_down * u[uid, t] + shutdown_delta * y_sd[uid, t], name=f"coal_ramp_down_{uid}_{t}") # Math: 约束6：向下爬坡约束（正常运行受爬坡率限制，停机时受停机功率变化率限制）\quad P_{i,t-1}-P_{i,t}\le R^{down}_i\cdot u_{i,t}+\Delta^{sd}_i⋅ y^{sd}_{i,t}（R^{down}_i为向下爬坡率，\Delta^{sd}_i为停机功率变化量shutdown\_delta）——已废弃：同上
             model.add_constr(P[uid, t] - P_prev <= ramp_up * u_prev + P_max * (1 - u_prev), name=f"coal_ramp_up_{uid}_{t}") # Math: 约束5：向上爬坡约束（大M形式，停机/刚启动相邻时段不受正常爬坡限制，M 取最大技术出力）\quad P_{i,t}-P_{i,t-1}\le R^{up}_i\cdot u_{i,t-1}+M_i\cdot(1-u_{i,t-1})（R^{up}_i为向上爬坡率，M_i=P^{max}_{i,t}最大技术出力；Word 1.2.1.1(4) 公式图，MATLAB 11-07 大M口径）
@@ -194,10 +238,13 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
 
             # ── 3.5 构建时序目标成本累加：固定运维、燃料、启停、排放 ──
-            coal_rate_t = (fuel_a * (P[uid, t] * P[uid, t]) + fuel_b * P[uid, t] + fuel_c * u[uid, t]) * 1e4 # Math: 成本2***：燃料成本 \quad C^{fuel}_{i,t}=\left(a_i P_{i,t}^2+b_i P_{i,t}+c_i u_{i,t}\right)\times 10^4\times \pi_i（a/b/c 为燃料消耗特性曲线系数，万吨标煤/h；\pi 为标煤到厂价，万元/吨。Word 原文为独立成本二次系数，JSON 未提供，改由消耗×单价实现）
+            coal_rate_t = (node_b[0] * u[uid, t] + sum(seg_slope[k] * delta[uid, k, t] for k in range(5))) * 1e4 # Math: 成本2***：燃料成本（A′ 分段线性）\quad C^{fuel}_{i,t}=\left(B^{node0}_{i}\,u_{i,t}+\sum_{k} s_{i,k}\,\delta_{i,k,t}\right)\times10^4\times\pi_i（B^{node0} 首节点煤耗、s 段价=弦斜率。Word 用 λ+SOS2、MATLAB 用 δ+z，本模型 δ 无锁：凸(fuel_a>0)+求最小 ⇒ 顺序填段自动成立；原 QP 二次式已删，见 doc/煤耗二次曲线与分段线性化.md）
+            # coal_rate_t = (fuel_a * (P[uid, t] * P[uid, t]) + fuel_b * P[uid, t] + fuel_c * u[uid, t]) * 1e4 # Math: 成本2***：燃料成本 \quad C^{fuel}_{i,t}=\left(a_i P_{i,t}^2+b_i P_{i,t}+c_i u_{i,t}\right)\times 10^4\times \pi_i（a/b/c 为燃料消耗特性曲线系数，万吨标煤/h；\pi 为标煤到厂价，万元/吨。Word 原文为独立成本二次系数，JSON 未提供，改由消耗×单价实现）
+            coal_rate[uid, t] = coal_rate_t # 供碳帽取用（系统级约束，现在不考虑碳排放上限，可以注释）
+
             fuel_cost_t = coal_rate_t * fuel_price
             ss_cost =  startup_cost * y_st[uid, t] + shutdown_cost * y_sd[uid, t] # Math: 成本3：启停成本\quad C^{st}_i⋅ y^{st}_{i,t}+C^{sd}_i⋅ y^{sd}_{i,t}
-            env_cost_t = coal_rate_t * env_yuan_per_t_coal / 1e4 # Math: 成本4***：排放成本\quad C^{env}_{i}=\Delta t\sum_{t} B_{i,t}\left(\beta^{CO2}_i p^{CO2}+\beta^{SO2}_i p^{SO2}+\beta^{NOx}_i p^{NOx}+\beta^{dust}_i p^{dust}\right)/10^4 \quad（B 为燃料消耗速率 吨标煤/h；β 为排放因子，每吨标煤；p 为单价。Word：CO2 经节点权重、SO2/NOx/烟尘直接乘 B，本模型 QP 保留二次，统一为 β·B(P)；÷1e4 折万元）
+            env_cost_t = coal_rate_t * env_yuan_per_t_coal / 1e4 # Math: 成本4***（元/万千瓦）：排放成本\quad C^{env}_{i}=\Delta t\sum_{t} B_{i,t}\left(\beta^{CO2}_i p^{CO2}+\beta^{SO2}_i p^{SO2}+\beta^{NOx}_i p^{NOx}+\beta^{dust}_i p^{dust}\right)/10^4 \quad（B 为燃料消耗速率 吨标煤/h；β 为排放因子，每吨标煤；p 为单价。Word：CO2 经节点权重、SO2/NOx/烟尘直接乘 B，本模型分段线性，统一为 β·B(P) 折线；÷1e4 折万元）
 
             total_cost = total_cost + fuel_cost_t + ss_cost + env_cost_t
 
@@ -220,5 +267,7 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
                 for tau in range(t, t + min_down_h):
                     sum_1_minus_u = sum_1_minus_u + (1 - u[uid, tau])
                 model.add_constr(sum_1_minus_u >= min_down_h * y_sd[uid, t], name=f"coal_min_down_{uid}_{t}") # Math: 约束11：最小连续停机时间 \quad \sum_{\tau=t}^{t+T^{down}_i-1} (1-u_{i,\tau}) \ge T^{down}_i \cdot y^{sd}_{i,t}（T^{down}_i 为最小连续停机小时数 min\_down\_h；其余同约束10）
+    
+    model._coal_rate = coal_rate # 折线煤耗（吨标煤/h）传给 system.py 碳帽（已经不添加碳排放上限约束）
 
     return total_cost

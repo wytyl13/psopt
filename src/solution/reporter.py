@@ -155,17 +155,19 @@ class Reporter:
             res_req = zone.get("reserve_requirement", {})
             hot_ratio = res_req.get("static", {}).get("hot_ratio", 0.0)
             cold_ratio = res_req.get("static", {}).get("cold_ratio", 0.0)
-            weekly_max_load = res_req.get("timeseries", {}).get("weekly_max_load_wan_kw", [])
+            # 周峰值同 system.py 自算（MATLAB L814-821：负荷曲线逐周取 max，weekly_max_load_wan_kw 输入键已废除）
+            load_t = zone["load"]["timeseries"]["p_load_wan_kw_t"]
             for w_idx in range(53):
                 start_t = w_idx * 168
                 end_t = min(start_t + 168, T)
                 if start_t >= T:
                     break
-                if w_idx >= len(weekly_max_load):
-                    break
+                # if w_idx >= len(weekly_max_load):
+                #     break
+                max_load_w = max(load_t[start_t:end_t])
                 for t in range(start_t, end_t):
-                    col["旋转备用"][t] += hot_ratio * weekly_max_load[w_idx]
-                    col["停备需求"][t] += cold_ratio * weekly_max_load[w_idx]
+                    col["旋转备用"][t] += hot_ratio * max_load_w
+                    col["停备需求"][t] += cold_ratio * max_load_w
 
         # 5. 派生四列 + 日期，按列序组装
         rows = []
@@ -228,15 +230,23 @@ class Reporter:
         for uid, val in self.sol.get("P_pv_curt", {}).items():
             summary["total_pv_curt_gwh"] += val * self.dt / 10000.0
 
-        # 碳排放
+        # 碳排放：煤电走煤耗二次曲线×吨煤排放因子（coal.py 燃料成本同式，模型内为 LP 折线近似，
+        # 此处按解的 P 代入真值算）；气电按单位发电排放因子直接乘。
+        # 键直接索引不兜底：原 .get(co2_factor_t_per_wan_kwh, 0.0) 煤电无此键兜底 0，排放恒 0，2026-11-10 修复
         for zone in self.data.get("zones", []):
-            for res_type, var_name in [("coal", "P_coal"), ("gas", "P_gas")]:
-                for unit in zone.get(res_type, {}).get("units", []):
-                    uid = unit["uid"]
-                    factor = unit["static"].get("co2_factor_t_per_wan_kwh", 0.0)
-                    for t in range(self.T):
-                        val = self.sol.get(var_name, {}).get((uid, t), 0.0)
-                        summary["total_co2_t"] += val * self.dt * factor
+            for unit in zone.get("coal", {}).get("units", []):
+                uid, st = unit["uid"], unit["static"]
+                for t in range(self.T):
+                    p = self.sol.get("P_coal", {}).get((uid, t), 0.0)
+                    u = self.sol.get("u_coal", {}).get((uid, t), 0.0)
+                    coal_rate_t = (st["fuel_a"] * p * p + st["fuel_b"] * p + st["fuel_c"] * u) * 1e4 # 煤耗，吨标煤/h（B=aP²+bP+cu 万吨/h×1e4）
+                    summary["total_co2_t"] += coal_rate_t * st["co2_factor_t_per_t_coal"] * self.dt
+            for unit in zone.get("gas", {}).get("units", []):
+                uid = unit["uid"]
+                factor = unit["static"]["co2_factor_t_per_wan_kwh"]
+                for t in range(self.T):
+                    val = self.sol.get("P_gas", {}).get((uid, t), 0.0)
+                    summary["total_co2_t"] += val * self.dt * factor
 
         # 失负荷
         for key, val in self.sol.get("P_shed", {}).items():

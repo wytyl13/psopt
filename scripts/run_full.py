@@ -6,15 +6,26 @@
 @File    : run_full.py
 
 全系统脚本：构建全部模块（电源×9 + 储能×4 + 负荷/DR + 网络 + 系统约束 + 目标），
-两种模式共用同一次构建：
+三种模式共用同一次构建：
   lp 模式    —— 导出 LP 文件后退出（write 不受 license 规模限制）
-  solve 模式 —— 过 5 阶段滚动求解策略
+  solve 模式 —— 模式 A：五阶段滚动求解（每窗解全年模型，仅切整数性）
+  trunc 模式 —— 模式 B：截断窗口求解（每窗只解截断子模型，全年 8760h 用）
 
 用法：
-  python scripts/run_full.py --mode lp --horizon 720
-  python scripts/run_full.py --mode solve --horizon 720 --win 336 --step 168   （首次建议短跑验证）
-  python scripts/run_full.py                                                （默认全年 8760，耗时长）
-  可选：--mip-gap 0.01（MILP 容差，默认 0.05）、--solver copt（求解器，默认 gurobi）
+  python scripts/run_full.py --mode lp --horizon 720                    （导出 LP 后退出）
+  python scripts/run_full.py --mode solve --horizon 720 --win 336 --step 168
+  python scripts/run_full.py --mode trunc --horizon 8760                （模式 B，断点可续）
+  python scripts/run_full.py                                            （默认 solve 全年 8760，耗时长）
+
+参数：
+  --horizon  求解时域小时数，默认 8760；短于全年时时序截断、供暖日历保留全年
+  --solver   gurobi（默认）/ copt；trunc 仅支持 gurobi
+  solve 模式：--win 滚动窗口长（默认 336）、--step 滚动步长（默认 168）、
+              --mip-gap MILP 相对容差（默认 0.05）
+  trunc 模式：--trunc-win/--trunc-step/--trunc-lookahead/--trunc-back
+              （默认 72/48/72/24，即 MATLAB trunc 口径）、--trunc-gap 窗口 MIPGap（默认 0.015）、
+              --trunc-repair 切负荷修复半径小时（默认 12）、--no-resume 忽略断点从头算
+  trunc 断点写 checkpoints/trunc_{T}h.npz；输入或参数变了签名不匹配，自动从头算
   求解器日志不打印终端，实时写入 output/solve_*.log（COPT 终端无法静默）
 """
 
@@ -43,6 +54,7 @@ from src.models import (
     build_load_and_dr, build_network, build_system_constraints,
 )
 from src.simulation.strategy import FiveStageStrategy
+from src.simulation.trunc_strategy import TruncWindowStrategy
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -105,7 +117,7 @@ def build_full_model(horizon: int, log_file: str = None, console_log: bool = Tru
                    build_load_and_dr):
             costs.append(fn(model, zone, raw))
         costs.append(build_network(model, zone, raw, raw))  # 返回省间互济惩罚成本（空通道 0.0）
-    build_system_constraints(model, raw, raw)
+    costs.append(build_system_constraints(model, raw, raw))  # 返回备用不足惩罚成本
     build_objective(model, costs)
     return model, raw
 
@@ -117,21 +129,34 @@ def build_full_model(horizon: int, log_file: str = None, console_log: bool = Tru
 def main():
     """解析命令行参数，lp 模式导出 LP 后退出，solve 模式过 5 阶段求解。
 
-    参数（全部 -- 可选）：--mode（lp/solve，默认 solve）、--horizon（默认 8760）、
-    --win/--step（默认 336/168，仅 solve 模式）、--mip-gap（默认 0.05）、
-    --solver（gurobi/copt，默认 gurobi）。
+    参数（全部 -- 可选）：--mode（lp/solve/trunc，默认 solve）、--horizon（默认 8760）、
+    --solver（gurobi/copt，默认 gurobi；trunc 仅支持 gurobi）；
+    solve 模式 --win/--step（默认 336/168）、--mip-gap（默认 0.05）；
+    trunc 模式 --trunc-win/--trunc-step/--trunc-lookahead/--trunc-back（默认 72/48/72/24）、
+    --trunc-gap（默认 0.015）、--trunc-repair（默认 12）、--no-resume。
     求解器日志实时写 log 文件，不打印终端（COPT 例外，终端无法静默）。
 
     Returns:
         None
     """
     p = argparse.ArgumentParser(description="全系统构建/求解脚本")
-    p.add_argument("--mode", default="solve", choices=["lp", "solve"], help="lp 导出 LP / solve 五阶段求解")
+    p.add_argument("--mode", default="solve", choices=["lp", "solve", "trunc"],
+                   help="lp 导出 LP / solve 五阶段求解（每窗解全年）/ trunc 截断窗口求解（模式 B）")
     p.add_argument("--horizon", type=int, default=8760, help="求解时域（小时），默认全年 8760")
-    p.add_argument("--win", type=int, default=336, help="滚动窗口长度，默认 336")
-    p.add_argument("--step", type=int, default=168, help="滚动步长，默认 168")
-    p.add_argument("--mip-gap", type=float, default=0.05, help="MILP 相对容差，默认 0.05")
+    p.add_argument("--win", type=int, default=336, help="solve：滚动窗口长度，默认 336")
+    p.add_argument("--step", type=int, default=168, help="solve：滚动步长，默认 168")
+    p.add_argument("--mip-gap", type=float, default=0.05, help="solve：MILP 相对容差，默认 0.05")
     p.add_argument("--solver", default="gurobi", choices=["gurobi", "copt"], help="求解器，默认 gurobi")
+    p.add_argument("--trunc-win", type=int, default=72, help="trunc：每窗整数决策小时数，默认 72")
+    p.add_argument("--trunc-step", type=int, default=48, help="trunc：每次确定的前段小时数，默认 48")
+    p.add_argument("--trunc-lookahead", type=int, default=72,
+                   help="trunc：前瞻小时数（连续可调、整数松弛），默认 72")
+    p.add_argument("--trunc-back", type=int, default=24,
+                   help="trunc：回看小时数（已定小时连续量仍可调），默认 24")
+    p.add_argument("--trunc-gap", type=float, default=0.015, help="trunc：窗口子模型 MIPGap，默认 0.015")
+    p.add_argument("--trunc-repair", type=int, default=12,
+                   help="trunc：切负荷局部修复半径（小时），默认 12")
+    p.add_argument("--no-resume", action="store_true", help="trunc：忽略断点从头算")
     args = p.parse_args()
     t0 = time.time()
 
@@ -157,8 +182,14 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s",
                         handlers=[logging.StreamHandler(),
                                   logging.FileHandler(log_path, encoding="utf-8")])
-    FiveStageStrategy(model, total_periods=args.horizon,
-                      window_size=args.win, step_size=args.step).run()
+    if args.mode == "trunc":
+        TruncWindowStrategy(model, window_hours=args.trunc_win, step_hours=args.trunc_step,
+                            lookahead_hours=args.trunc_lookahead, back_hours=args.trunc_back,
+                            window_gap=args.trunc_gap, repair_radius=args.trunc_repair,
+                            resume=not args.no_resume).run()
+    else:
+        FiveStageStrategy(model, total_periods=args.horizon,
+                          window_size=args.win, step_size=args.step).run()
 
     # 求解结果全量提取并保存为单个 CSV 长表（变量组/设备/时段/取值），供 reporter/validator 取数
     sol = SolutionExtractor(model).extract_all()

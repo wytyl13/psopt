@@ -2,24 +2,28 @@
 """测试 5 阶段求解策略。"""
 import pytest
 from src.simulation.strategy import FiveStageStrategy
-from src.models.coal import build_coal
-from src.models.load import build_load_and_dr
-from src.models.network import build_network
+from src.models import (
+    build_coal, build_gas, build_biomass, build_nuclear, build_hydro,
+    build_renewable, build_csp, build_re_integrated, build_storage,
+    build_load_and_dr, build_network, build_objective,
+)
+from tests.conftest import N
 
 def test_five_stage_run(empty_model, mini_system_data):
-    """极小数据上跑通完整的 5 阶段流程。"""
+    """真实数据（截 24h）上建全模块 + 真实目标，跑通完整的 5 阶段流程。"""
     zone = mini_system_data["zones"][0]
-    
-    # 建极简模型
-    build_load_and_dr(empty_model, zone, mini_system_data)
-    build_coal(empty_model, zone, mini_system_data)
+
+    # 建全模块（功率平衡取数名单 13 组变量）+ 真实目标（切负荷罚项在 load 成本内）
+    costs = []
+    for fn in (build_coal, build_gas, build_biomass, build_nuclear, build_hydro,
+               build_renewable, build_csp, build_re_integrated, build_storage,
+               build_load_and_dr):
+        costs.append(fn(empty_model, zone, mini_system_data))
     build_network(empty_model, zone, mini_system_data, mini_system_data)
-    # Mock 一个目标：切负荷罚项必须进目标，否则阶段 2 会为压低出力直接全停机组
-    p_shed = empty_model.get_var("P_shed")
-    empty_model.set_objective(empty_model.get_var("P_coal")[("U1", 0)] + 100.0 * sum(p_shed.values()))
-    
-    strategy = FiveStageStrategy(empty_model, total_periods=3, window_size=3, step_size=1)
-    
+    build_objective(empty_model, costs)
+
+    strategy = FiveStageStrategy(empty_model, total_periods=N, window_size=N, step_size=N // 2)
+
     try:
         strategy.run()
     except Exception as e:

@@ -16,5 +16,5 @@ def test_validator_missing_field(mini_system_data):
     bad_data["zones"][0]["coal"]["units"][0]["static"]["ramp_up_wan_kw_per_h"] = None
     
     validator = DataValidator(bad_data)
-    with pytest.raises(DataValidationError, match="缺少必填参数 ramp_up_wan_kw_per_h"):
+    with pytest.raises(DataValidationError, match="参数 ramp_up_wan_kw_per_h"):
         validator.validate()

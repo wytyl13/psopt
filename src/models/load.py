@@ -109,15 +109,16 @@ def build_load_and_dr(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
 
             # —— 3.2.2. 单日可削减负荷功率相关的输入（日限额）、约束 ——
-            daily_max = cst.get("daily_cut_max_yi_kwh", None)
-            if daily_max is not None:
-                # 将亿千瓦时转为万千瓦时
-                daily_max_wan = daily_max * 10000.0 # 亿 -> 万
-                for day in range(0, T, 24):
-                    day_sum = 0.0
-                    for t in range(day, min(day + 24, T)):
-                        day_sum = day_sum + P_cut[uid, t] * dt
-                    model.add_constr(day_sum <= daily_max_wan, name=f"dr_daily_max_{uid}_{day}") # Math: 日削减电量约束（Word 2.6，Word 公式为分区级，实现跟 MATLAB 取企业级）：\quad \sum_{\tau \in D_d} P^{cut}_{i,\tau} \cdot \Delta t \le E^{day\_max}_{i}（D_d 为第 d 个日周期的 24 小时集合；E^{day\_max}_i 为企业 i 的日削减限额，常数）
+            # 已注释（2026-11-10 用户定暂不启用；JSON daily_cut_max_yi_kwh 键保留，恢复时取消注释）
+            # daily_max = cst.get("daily_cut_max_yi_kwh", None)
+            # if daily_max is not None:
+            #     # 将亿千瓦时转为万千瓦时
+            #     daily_max_wan = daily_max * 10000.0 # 亿 -> 万
+            #     for day in range(0, T, 24):
+            #         day_sum = 0.0
+            #         for t in range(day, min(day + 24, T)):
+            #             day_sum = day_sum + P_cut[uid, t] * dt
+            #         model.add_constr(day_sum <= daily_max_wan, name=f"dr_daily_max_{uid}_{day}") # Math: 日削减电量约束（Word 2.6，Word 公式为分区级，实现跟 MATLAB 取企业级）：\quad \sum_{\tau \in D_d} P^{cut}_{i,\tau} \cdot \Delta t \le E^{day\_max}_{i}（D_d 为第 d 个日周期的 24 小时集合；E^{day\_max}_i 为企业 i 的日削减限额，常数）
 
 
             # —— 3.2.3. 年度可削减负荷功率相关的输入、约束
@@ -148,6 +149,7 @@ def build_load_and_dr(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             name=f"load_balance_{zone_id}_{t}"
         ) # Math: 实际负荷=原始负荷-削减-转出+转入
 
+        # 添加大于等于0-------------------------------
         model.add_constr(
             P_shed[zone_id, t] <= actual_load[zone_id, t],
             name=f"shed_bound_{zone_id}_{t}"

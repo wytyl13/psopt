@@ -12,6 +12,11 @@ def build_objective(model: Model, cost_expressions: list[Expr]):
     """
     将所有设备的运行成本汇总并设置为模型的目标函数。
     
+    
+    发电侧的成本这里做一个各类电源成本的累加
+    储能侧也是
+
+    
     Args:
         model: 模型实例
         cost_expressions: 各设备模块返回的成本表达式列表

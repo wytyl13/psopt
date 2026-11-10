@@ -324,11 +324,10 @@ class DemandResponseCompany(TypedDict):
 class ReserveRequirementStatic(TypedDict):
     hot_ratio: Optional[float]
     cold_ratio: Optional[float]
-    basis: Optional[str]                            # 如 "weekly_max_load"
+    # basis 已删（2026-11-10）：周峰值基准由代码从负荷曲线 p_load_wan_kw_t 逐周取 max 自算（MATLAB L814-821）
 
 class ReserveRequirement(TypedDict):
     static: ReserveRequirementStatic
-    timeseries: Dict[str, List[float]]              # weekly_max_load_wan_kw
 
 # ==================== Zone 与系统顶层 ====================
 

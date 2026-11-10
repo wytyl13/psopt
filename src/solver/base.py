@@ -12,6 +12,7 @@
 
 from abc import ABC, abstractmethod
 from typing import Any, Dict, Optional
+import numpy as np
 
 class BaseSolver(ABC):
     """求解器适配器抽象基类。
@@ -198,3 +199,46 @@ class BaseSolver(ABC):
             None
         """
         pass
+
+    # ── 截断窗口求解模式专用接口（非抽象：截断模式暂只支持 Gurobi，COPT 后补）──
+
+    def get_matrix(self) -> Dict[str, Any]:
+        """导出求解矩阵 A/rhs/sense/lb/ub/vtype/obj/obj_offset/var_names（列序=addVar 顺序）。
+
+        Returns:
+            Dict[str, Any]: 求解矩阵各分量（详见 GurobiAdapter.get_matrix）。
+        """
+        raise NotImplementedError("截断窗口求解模式暂只支持 Gurobi 后端")
+
+    def get_solution(self) -> np.ndarray:
+        """批量取当前解向量（与 get_matrix 列序对齐）。
+
+        Returns:
+            np.ndarray: (n,) 全部变量取值。
+        """
+        raise NotImplementedError("截断窗口求解模式暂只支持 Gurobi 后端")
+
+    def set_bounds_bulk(self, vars: list, lbs: list, ubs: list) -> None:
+        """批量修改变量上下界。
+
+        Args:
+            vars (list): 底层求解器原生变量对象列表。
+            lbs (list): 新下界列表（与 vars 等长）。
+            ubs (list): 新上界列表（与 vars 等长）。
+
+        Returns:
+            None
+        """
+        raise NotImplementedError("截断窗口求解模式暂只支持 Gurobi 后端")
+
+    def set_vtype_bulk(self, vars: list, vtypes: list) -> None:
+        """批量修改变量类型。
+
+        Args:
+            vars (list): 底层求解器原生变量对象列表。
+            vtypes (list): 类型列表 'C'/'B'/'I'（与 vars 等长）。
+
+        Returns:
+            None
+        """
+        raise NotImplementedError("截断窗口求解模式暂只支持 Gurobi 后端")

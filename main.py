@@ -22,6 +22,7 @@ from src.models import (
 )
 
 from src.simulation.strategy import FiveStageStrategy
+from src.simulation.trunc_strategy import TruncWindowStrategy
 from src.solution.extractor import SolutionExtractor
 from src.solution.validator import SolutionValidator
 from src.solution.reporter import Reporter
@@ -66,7 +67,7 @@ def main():
         build_network(model, zone, raw_data, raw_data)
 
     # 3.4 系统级约束（碳排放、备用、RE 利用率）
-    build_system_constraints(model, raw_data, raw_data)
+    cost_expressions.append(build_system_constraints(model, raw_data, raw_data))  # 返回备用不足惩罚成本
 
     # 3.5 目标函数
     build_objective(model, cost_expressions)
@@ -77,10 +78,13 @@ def main():
     print(m.NumVars, m.NumConstrs)  # 规模
     m.write("output/model.lp")      # 导出 LP 文件，文本可读，编辑器直接打开
     
-    # ==================== 4. 五阶段求解 ====================
-    strategy = FiveStageStrategy(
-        model, total_periods=raw_data["system"]["periods"], window_size=336, step_size=168
-    )
+    # ==================== 4. 求解（annual 五阶段 / trunc 截断窗口）====================
+    if len(sys.argv) > 1 and sys.argv[1] == "trunc":
+        strategy = TruncWindowStrategy(model)
+    else:
+        strategy = FiveStageStrategy(
+            model, total_periods=raw_data["system"]["periods"], window_size=336, step_size=168
+        )
     strategy.run()
 
     # ==================== 5. 结果提取与校验 ====================

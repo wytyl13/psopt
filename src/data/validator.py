@@ -163,13 +163,39 @@ class DataValidator:
 
 
     def _check_gas(self, zone: dict, zone_id: str) -> None:
+        # 字段表：键 -> (下限, 上限, 须整数)；None 端不查。正数=爬坡/气价类（0 无意义，
+        # 气耗 q 还作碳排放成本除数），非负=成本/因子类；start_up/shutdown/mode 键模型不读不校验（资源属性）
+        fields = {
+            "ramp_up_wan_kw_per_h":                  (1e-12, None, False),
+            "ramp_down_wan_kw_per_h":                (1e-12, None, False),
+            "min_up_h":                              (1, None, True),
+            "min_down_h":                            (1, None, True),
+            "startup_cost_wan_yuan":                 (0.0, None, False),
+            "shutdown_cost_wan_yuan":                (0.0, None, False),
+            "fuel_cost_wan_yuan_per_wan_kwh":        (1e-12, None, False),
+            "fuel_price_delivered_wan_yuan_per_nm3": (1e-12, None, False),
+            "co2_factor_t_per_wan_kwh":              (0.0, None, False),
+            "co2_price_yuan_per_t":                  (0.0, None, False),
+            "fom_wan_yuan_per_wan_kw_year":          (0.0, None, False),
+            "p_min_ratio_heating":                   (0.0, 1.0, False),
+            "p_min_ratio_nonheating":                (0.0, 1.0, False),
+            "p_max_derate_ratio_heating":            (0.0, 1.0, False),
+            "p_max_derate_ratio_nonheating":         (0.0, 1.0, False),
+            "heating_unit":                          (0, 1, True),
+        }
         for unit in zone.get("gas", {}).get("units", []):
             uid = unit.get("uid", "未知机组")
-            self._check_not_none(unit.get("p_nom_wan_kw"), f"[{zone_id}] 气电 {uid} 装机容量")
+            self._check_number(unit.get("p_nom_wan_kw"), f"[{zone_id}] 气电 {uid} 装机容量", lo=1e-12)
             static = unit.get("static", {})
-            self._check_not_none(static.get("ramp_up_wan_kw_per_h"), f"[{zone_id}] 气电 {uid} 爬坡率")
-            self._check_number(static.get("heating_unit"), f"[{zone_id}] 气电 {uid} heating_unit",
-                               lo=0, hi=1, integer=True)
+            for key, (lo, hi, integer) in fields.items():
+                self._check_number(static.get(key), f"[{zone_id}] 气电 {uid} 参数 {key}",
+                                   lo=lo, hi=hi, integer=integer)
+            # 交叉：两期各查最小出力率+受阻率 ≤ 1，违反则 P_min > P_max，模型不可行（同煤电）
+            for label, ratio, derate in [("供暖期", "p_min_ratio_heating", "p_max_derate_ratio_heating"),
+                                         ("非供暖期", "p_min_ratio_nonheating", "p_max_derate_ratio_nonheating")]:
+                if static[ratio] + static[derate] > 1 + 1e-9:
+                    raise DataValidationError(
+                        f"数值越界: [{zone_id}] 气电 {uid} {label} {ratio}+{derate} 超过 1。")
             self._check_curve(unit.get("timeseries", {}).get("maintenance_t", []), "01", f"[{zone_id}] 气电 {uid} 检修计划")
 
 
@@ -402,4 +428,4 @@ class DataValidator:
     def _check_reserve(self, zone: dict, zone_id: str) -> None:
         reserve = zone.get("reserve_requirement", {})
         self._check_not_none(reserve.get("static", {}).get("hot_ratio"), f"[{zone_id}] 热备用比例")
-        # 备用容量曲线长度为周数，一般是 53 左右，此处不强制校验 8760
+        # 周峰值基准由 system.py 从负荷曲线自算（2026-11-10），weekly_max_load_wan_kw 输入键已废除

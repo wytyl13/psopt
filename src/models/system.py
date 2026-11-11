@@ -20,8 +20,12 @@
   3.17 CO2 排放总量 L1474–1481、3.18 周负荷峰值与备用 L1482–1502
 """
 
+from calendar import isleap
+from collections import defaultdict
+
 from ..core.model import Model
 from ..core.expr import Expr
+from ..data.reserve import group_reserve_zones, reserve_demands
 
 
 def build_system_constraints(model: Model, sys_data: dict, all_zones_data: dict):
@@ -49,176 +53,170 @@ def build_system_constraints(model: Model, sys_data: dict, all_zones_data: dict)
     
     for zone in all_zones_data.get("zones", []):
         # 煤电排放：折线煤耗×每吨标煤CO₂因子（MATLAB CO2_th 同口径，煤耗折线由 coal.py 挂 model._coal_rate）
-        coal_rate = model._coal_rate
-        for unit in zone.get("coal", {}).get("units", []):
-            factor = unit["static"]["co2_factor_t_per_t_coal"]
-            for t in range(T):
-                total_co2_expr = total_co2_expr + coal_rate[unit["uid"], t] * dt * factor
-                
-        # 气电排放
-        P_gas = model.get_var("P_gas")
-        for unit in zone.get("gas", {}).get("units", []):
-            factor = unit["static"].get("co2_factor_t_per_wan_kwh", 0.0)
-            for t in range(T):
-                total_co2_expr = total_co2_expr + P_gas[unit["uid"], t] * dt * factor
+        # 煤电模块未建（单模块测试等场景）时无折线煤耗，跳过该段
+        coal_rate = getattr(model, "_coal_rate", None)
+        if coal_rate is not None:
+            for unit in zone.get("coal", {}).get("units", []):
+                factor = unit["static"]["co2_factor_t_per_t_coal"]
+                for t in range(T):
+                    total_co2_expr = total_co2_expr + coal_rate[unit["uid"], t] * dt * factor
+
+        # 气电排放（气电模块未建时无 P_gas 变量组，跳过该段）
+        P_gas = model.get_var("P_gas") if "P_gas" in model._vars else None
+        if P_gas is not None:
+            for unit in zone.get("gas", {}).get("units", []):
+                factor = unit["static"].get("co2_factor_t_per_wan_kwh", 0.0)
+                for t in range(T):
+                    total_co2_expr = total_co2_expr + P_gas[unit["uid"], t] * dt * factor
 
     # 碳帽暂不激活（2026-11-10 用户定）：上方排放表达式保留备查，恢复时取消下行注释
     # if co2_cap is not None:
     #     model.add_constr(total_co2_expr <= co2_cap, name="system_co2_cap") # Math: 碳排放总量约束 \quad \sum_i\sum_t E_{i,t} \le \bar{E}（煤电折线+气电线性）
 
     # ─────────────────────────────────────────────────────────────────────────────
-    # 2. 新能源利用率约束 (省级)
+    # 2. 新能源利用率约束（省级；对方 2026-11 版：友好电站弃电计入统计、
+    #    短周期改用 re_utilization_period_target，等价替代原 T==8760 守卫）
     # ─────────────────────────────────────────────────────────────────────────────
-    re_target = sys_st.get("re_utilization_target", None)
-    if re_target is not None and re_target > 0 and T == 8760: # 仅完整自然年应用annual目标
-        for zone in all_zones_data.get("zones", []):
-            zone_id = zone["zone_id"]
-            
-            # 理论可发总电量
-            re_avail_expr = 0.0
-            for res_type in ["wind", "pv"]:
-                for farm in zone.get(res_type, {}).get("farms", []):
-                    available_t = farm["timeseries"]["available_t"]
-                    for t in range(T):
-                        re_avail_expr = re_avail_expr + available_t[t] * dt
-            
-            # 实际消纳总电量 (即实际出力)
-            re_act_expr = 0.0
-            for res_type in ["wind", "pv"]:
-                P_act = model.get_var(f"P_{res_type}_act")
-                for farm in zone.get(res_type, {}).get("farms", []):
-                    for t in range(T):
-                        re_act_expr = re_act_expr + P_act[farm["uid"], t] * dt
-
-            # 约束：实际 / 理论 >= 目标
-            # 即：实际 - 目标 * 理论 >= 0
-            model.add_constr(
-                re_act_expr - re_target * re_avail_expr >= 0,
-                name=f"re_utilization_{zone_id}"
-            )
+    _build_re_utilization(model, sys_data["system"], all_zones_data.get("zones", []))
 
     # ─────────────────────────────────────────────────────────────────────────────
-    # 3. 旋转备用容量约束 (周级)
+    # 3. 旋转备用容量约束（省级；对方 2026-11 版 + D1-B 改造：周峰值自算、
+    #    氢/压空入热备用源、短缺变量软化计费；enforce_system_reserve=true 时为硬约束）
     # ─────────────────────────────────────────────────────────────────────────────
-    # PDF 2.7.4：总备用 >= (K_adj - 1) * 周最大负荷；冷备用 >= 冷备用率 * 周最大负荷。
-    # 为简化并兼顾模型完整，此处基于周的最大负荷直接计算备用需求。
-    # 这里建立各分区每周的热备用和冷备用汇总约束。
-    # 惩罚式软约束（MATLAB 3.18：R_shortage≤需求封顶、实际备用+R_shortage≥需求，
-    # 不足量按单价×Δt 计费进目标），物理备用仍全额参与功率平衡。
+    return _build_reserve(model, sys_data["system"], all_zones_data.get("zones", []))
 
-    hot_short_price = sys_st["hot_reserve_shortage_cost_wan_yuan_per_wan_kw_h"]
-    cold_short_price = sys_st["cold_reserve_shortage_cost_wan_yuan_per_wan_kw_h"]
-    reserve_shortage_cost = 0.0
 
-    for zone in all_zones_data.get("zones", []):
+# 对应 MATLAB §3.18，汇总同一省份各分区的设备热备用。
+HOT_RESERVE_SOURCES = (
+    ("coal", "R_hot_coal"),
+    ("gas", "R_hot_gas"),
+    ("hydro", "R_hydro"),
+    ("pumped_hydro", "R_ps_hot"),
+    ("battery", "R_bat_hot"),
+    ("hydrogen", "R_h2_hot"),
+    ("caes", "R_caes_hot"),
+)
+# MATLAB R_cold_province 只汇总煤电和气电冷备用。
+COLD_RESERVE_SOURCES = (("coal", "R_cold_coal"), ("gas", "R_cold_gas"))
+
+
+def reserve_units(zones: list[dict], sources: tuple[tuple[str, str], ...]):
+    """列出指定省份参与备用汇总的变量组和机组标识。
+
+    Args:
+        zones (list[dict]): 同省分区列表。
+        sources (tuple): (资源段名, 变量组名) 对。
+
+    Yields:
+        tuple: (变量组名, 机组 uid)。
+    """
+    for zone in zones:
+        for resource, name in sources:
+            for unit in zone.get(resource, {}).get("units", []):
+                # 径流式水电的 R_hydro 已由设备模型固定为零，与 MATLAB 仅计库容式等价。
+                yield name, unit["uid"]
+
+
+def _build_re_utilization(model: Model, system: dict, zones: list[dict]) -> None:
+    """按 MATLAB §3.16 构建省级新能源利用率约束（弃电上限式，友好电站计入）。
+
+    Args:
+        model (Model): 代数建模容器。
+        system (dict): system 段。
+        zones (list[dict]): 分区列表。
+    """
+    static = system["static"]
+    enabled = static.get("enable_re_utilization")
+    if enabled is False:
+        return
+
+    T = system["periods"]
+    dt = system["timestep_h"]
+    target = static.get("re_utilization_target")
+    if enabled:
+        year_hours = (366 if isleap(system["year"]) else 365) * 24
+        if T * dt != year_hours:
+            target = static.get("re_utilization_period_target")
+    if target is None or target <= 0:
+        return
+
+    zones_by_area = defaultdict(list)
+    for zone in zones:
         zone_id = zone["zone_id"]
-        res_req = zone.get("reserve_requirement", {})
-        hot_ratio = res_req.get("static", {}).get("hot_ratio", 0.0)
-        cold_ratio = res_req.get("static", {}).get("cold_ratio", 0.0)
-        # weekly_max_load = res_req.get("timeseries", {}).get("weekly_max_load_wan_kw", [])  # 2026-11-10 选A（MATLAB L814-821）：周峰值改代码自算，weekly_max_load_wan_kw 输入键废除
+        # 显式开启时按省汇总。旧输入仍按分区统计普通风光。
+        area_id = zone.get("province_id", zone_id) if enabled else zone_id
+        zones_by_area[area_id].append(zone)
 
-        # if len(weekly_max_load) == 0:
-        #     continue
-        if not hot_ratio and not cold_ratio:
-            continue
+    for area_id, area_zones in zones_by_area.items():
+        available = 0.0
+        curtailed = 0.0
+        for zone in area_zones:
+            for resource in ("wind", "pv"):
+                farms = zone.get(resource, {}).get("farms", [])
+                if farms:
+                    P_curt = model.get_var(f"P_{resource}_curt")
+                    for farm in farms:
+                        available += sum(farm["timeseries"]["available_t"])
+                        curtailed += sum(P_curt[farm["uid"], t] for t in range(T))
 
-        # 周峰值自算：本区负荷曲线逐周取 max（与功率平衡共用同一负荷数据）
-        load_t = zone["load"]["timeseries"]["p_load_wan_kw_t"]
+                if enabled:
+                    stations = zone.get("re_integrated", {}).get("stations", [])
+                    for station in stations:
+                        # 友好电站采用站内风光可用功率和弃电，站内充电属于消纳。
+                        P_fr_curt = model.get_var(f"P_fr_{resource}_curt")
+                        available += sum(station[resource]["available_t"])
+                        curtailed += sum(P_fr_curt[station["uid"], t] for t in range(T))
 
-        # 备用不足容量变量（万千瓦，键 (zone_id,t)，MATLAB R_hot_shortage/R_cold_shortage）：
-        # lb=0 替代 MATLAB 的 0≤R_shortage 约束；正单价下最优解缺口=max(需求-已安排备用,0)
-        R_short_hot = model.add_var("R_short_hot_sys", index_set=[(zone_id, t) for t in range(T)],
-                                    lb=0.0, ub=float('inf'), vtype='C')
-        R_short_cold = model.add_var("R_short_cold_sys", index_set=[(zone_id, t) for t in range(T)],
-                                     lb=0.0, ub=float('inf'), vtype='C')
-            
-        # 定义辅助字典，用于统计各周的热备用和冷备用
-        # 假设一年 53 周，每周 168 小时，最后一周可能不满
-        weeks = []
-        for w in range(53):
-            start_t = w * 168
-            end_t = min(start_t + 168, T)
-            if start_t < T:
-                weeks.append((start_t, end_t))
-                
-        for w_idx, (start_t, end_t) in enumerate(weeks):
-            # if w_idx >= len(weekly_max_load):
-            #     break
-            # max_load_w = weekly_max_load[w_idx]
-            max_load_w = max(load_t[start_t:end_t])  # 本周负荷峰值（万kW）
-            
-            # ─────────────────────────────────────────────────────────────────────────────
-            # 2.2 系统备用容量需求：包含总备用、热备用（煤电和气电）和冷备用（煤电和气电）
-            # ─────────────────────────────────────────────────────────────────────────────
-            req_hot = hot_ratio * max_load_w if hot_ratio else 0.0
-            req_cold = cold_ratio * max_load_w if cold_ratio else 0.0
+        if available > 0:
+            # Σ_{i,t} P_curt[i,t]·Δt ≤ (1 − 目标利用率)·Σ_{i,t} P_avail[i,t]·Δt。
+            # 交叉相乘的电量约束避免以可用电量作除数。
+            model.add_constr(curtailed * dt <= (1 - target) * available * dt,
+                             name=f"re_utilization_{area_id}")
 
-            for t in range(start_t, end_t):
 
-                # 汇总热备用：煤电、气电的 R_hot 变量（机组层已约束上限 P+R≤P_max·u ）
-                hot_res_expr = 0.0
-                R_hot_coal = model.get_var("R_hot_coal")
-                for unit in zone.get("coal", {}).get("units", []):
-                    hot_res_expr = hot_res_expr + R_hot_coal[unit["uid"], t]
+def _build_reserve(model: Model, system: dict, zones: list[dict]) -> Expr:
+    """按 MATLAB §3.18 构建省级逐时冷热备用，返回备用缺额惩罚成本。
 
-                # 气电热备用直接汇总机组层 R_hot_gas，其上限已由 P_gas+R_hot_gas ≤ P_max·u_gas 限定
-                gas_units = zone.get("gas", {}).get("units", [])
-                if gas_units:
-                    R_hot_gas = model.get_var("R_hot_gas")
-                    for unit in gas_units:
-                        hot_res_expr = hot_res_expr + R_hot_gas[unit["uid"], t]
+    Args:
+        model (Model): 代数建模容器。
+        system (dict): system 段。
+        zones (list[dict]): 分区列表。
 
-                # 库容式水电热备用
-                hydro_units = zone.get("hydro", {}).get("units", [])
-                if hydro_units:
-                    R_hydro = model.get_var("R_hydro")
-                    for unit in hydro_units:
-                        hot_res_expr = hot_res_expr + R_hydro[unit["uid"], t]
+    Returns:
+        Expr: 备用缺额惩罚成本（万元），无备用需求时为 0。
+    """
+    cost = Expr(0.0)
+    if not any("reserve_requirement" in zone for zone in zones):
+        return cost
 
-                # 储能热备用使用各储能模型内已受功率和能量约束的备用变量
-                battery_units = zone.get("battery", {}).get("units", [])
-                if battery_units:
-                    R_bat_hot = model.get_var("R_bat_hot")
-                    for unit in battery_units:
-                        hot_res_expr = hot_res_expr + R_bat_hot[unit["uid"], t]
+    static = system["static"]
+    enforce = static["enforce_system_reserve"]
+    dt = system["timestep_h"]
+    hot_price = static["hot_reserve_shortage_wan_yuan_per_wan_kwh"]
+    cold_price = static["cold_reserve_shortage_wan_yuan_per_wan_kwh"]
+    for province_id, area_zones in group_reserve_zones(zones).items():
+        intervals = [(province_id, t) for t in range(system["periods"])]
+        # MATLAB R_hot_shortage、R_cold_shortage 为非负连续变量。硬约束模式固定缺额为 0。
+        shortage_ub = 0.0 if enforce else float("inf")
+        hot_shortage = model.add_var("R_hot_shortage", index_set=intervals, ub=shortage_ub)
+        cold_shortage = model.add_var("R_cold_shortage", index_set=intervals, ub=shortage_ub)
+        hot_units = [(model.get_var(name), uid) for name, uid in reserve_units(area_zones, HOT_RESERVE_SOURCES)]
+        cold_units = [(model.get_var(name), uid) for name, uid in reserve_units(area_zones, COLD_RESERVE_SOURCES)]
 
-                pumped_hydro_units = zone.get("pumped_hydro", {}).get("units", [])
-                if pumped_hydro_units:
-                    R_ps_hot = model.get_var("R_ps_hot")
-                    for unit in pumped_hydro_units:
-                        hot_res_expr = hot_res_expr + R_ps_hot[unit["uid"], t]
+        # 周峰值自算（D1-B）：reserve_demands 从组内各分区负荷曲线逐周取 max
+        for t, hot_required, cold_required in reserve_demands(system, area_zones):
+            key = province_id, t
+            # 对应 R_hot_province、R_cold_province，按同一省份的全部分区汇总。
+            hot = sum(group[uid, t] for group, uid in hot_units)
+            cold = sum(group[uid, t] for group, uid in cold_units)
 
-                # 汇总冷备用：煤电、气电的 R_cold 变量（机组层已排除在线与检修）
-                cold_res_expr = 0.0
-                R_cold_coal = model.get_var("R_cold_coal")
-                for unit in zone.get("coal", {}).get("units", []):
-                    cold_res_expr = cold_res_expr + R_cold_coal[unit["uid"], t]
-                
-                if gas_units:
-                    R_cold_gas = model.get_var("R_cold_gas")
-                    for unit in gas_units:
-                        cold_res_expr = cold_res_expr + R_cold_gas[unit["uid"], t]
+            # 0 ≤ R_shortage ≤ R_required，R_province + R_shortage ≥ R_required。
+            model.add_constr(hot_shortage[key] <= hot_required, name=f"sys_res_hot_shortage_max_{province_id}_{t}")
+            model.add_constr(cold_shortage[key] <= cold_required, name=f"sys_res_cold_shortage_max_{province_id}_{t}")
+            model.add_constr(hot + hot_shortage[key] >= hot_required, name=f"sys_res_hot_{province_id}_{t}")
+            model.add_constr(cold + cold_shortage[key] >= cold_required, name=f"sys_res_cold_{province_id}_{t}")
 
-                # 全局备用约束考虑惩罚系数 2.1.7
-                # 备用约束：每一周的备用必须大于等于
-                # (周负荷-实际备用)*惩罚系数
-                # model.add_constr(hot_res_expr >= req_hot, name=f"sys_res_hot_{zone_id}_{w_idx}_{t}") # Math: 系统热备用容量约束 \quad \sum_{i} R^{hot}_{i,t}\ \ge\ D^{hot}_{p,w}=r^{hot}_{p}\cdot L^{max}_{p,w},\ \forall t\in w（热备用（旋转备用）：在线机组（煤电、气电、库容水电、抽蓄、电池）提供，同一周内各时段统一热备用下限；Word 段1122 原式）
-                # model.add_constr(cold_res_expr >= req_cold, name=f"sys_res_cold_{zone_id}_{w_idx}_{t}") # Math: 系统冷备用容量约束 \quad \sum_{i\in煤电} R^{cold}_{i,t}+\sum_{i\in气电} R^{cold}_{i,t}\ \ge\ D^{cold}_{p,w}=r^{cold}_{p}\cdot L^{max}_{p,w},\ \forall t\in w（冷备用仅由煤电、气电提供；Word 段1130 原式）
-                # 以上硬约束 2026-11-10 改惩罚式软约束（用户定，MATLAB L1475-1478）：缺口封顶+软下限，缺多少罚多少
-
-                # 备用不足缺口封顶：缺口 ≤ 需求（MATLAB R_shortage≤HotReserveRequired）
-                model.add_constr(R_short_hot[(zone_id, t)] <= req_hot, name=f"sys_short_hot_{zone_id}_{w_idx}_{t}")
-                model.add_constr(R_short_cold[(zone_id, t)] <= req_cold, name=f"sys_short_cold_{zone_id}_{w_idx}_{t}")
-
-                # 软备用下限：实际备用 + 缺口 ≥ 需求（MATLAB R_province+R_shortage≥Required）
-                model.add_constr(hot_res_expr + R_short_hot[(zone_id, t)] >= req_hot, name=f"sys_res_hot_{zone_id}_{w_idx}_{t}") # Math: 系统热备用容量约束（软） \quad \sum_{i} R^{hot}_{i,t}+R^{short}_{p,t}\ \ge\ D^{hot}_{p,w}=r^{hot}_{p}\cdot L^{max}_{p,w},\ \forall t\in w（热备用：在线机组提供+不足量惩罚；Word 段1122 原式+MATLAB L1477 软化）
-                model.add_constr(cold_res_expr + R_short_cold[(zone_id, t)] >= req_cold, name=f"sys_res_cold_{zone_id}_{w_idx}_{t}") # Math: 系统冷备用容量约束（软） \quad \sum_{i\in煤电} R^{cold}_{i,t}+\sum_{i\in气电} R^{cold}_{i,t}+R^{short,cold}_{p,t}\ \ge\ D^{cold}_{p,w}=r^{cold}_{p}\cdot L^{max}_{p,w},\ \forall t\in w（冷备用仅煤电、气电提供+不足量惩罚；Word 段1130 原式+MATLAB L1478 软化）
-
-                # 备用不足惩罚成本（MATLAB L1580-1582：c·Δt·Σ缺口，万元）
-                reserve_shortage_cost = reserve_shortage_cost + (
-                    hot_short_price * R_short_hot[(zone_id, t)]
-                    + cold_short_price * R_short_cold[(zone_id, t)]
-                ) * dt
-
-    return reserve_shortage_cost
+            # C_reserve_shortage = Σ_{省,t}(c_hot×R_hot_shortage + c_cold×R_cold_shortage)×Δt。
+            cost += (hot_price * hot_shortage[key] + cold_price * cold_shortage[key]) * dt
+    return cost
 

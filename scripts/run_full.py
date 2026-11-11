@@ -191,20 +191,20 @@ def main():
         FiveStageStrategy(model, total_periods=args.horizon,
                           window_size=args.win, step_size=args.step).run()
 
-    # 求解结果全量提取并保存为单个 CSV 长表（变量组/设备/时段/取值），供 reporter/validator 取数
+    # 求解结果全量提取并保存为单个 CSV 长表（变量组/设备/时段/段/取值），供 reporter/validator 取数
+    # 第 4 列「段」承接键宽 3 的变量组（煤耗折线 delta_coal 键 (uid,t,段)），其余行留空
     sol = SolutionExtractor(model).extract_all()
     sol_path = log_path.replace(".log", ".csv")
     with open(sol_path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
-        w.writerow(["变量组", "设备", "时段", "取值"])
+        w.writerow(["变量组", "设备", "时段", "段", "取值"])
         for name, v in sol.items():
             if isinstance(v, dict):
                 for key, val in v.items():
-                    if len(key) > 2:
-                        raise ValueError(f"变量组 {name} 键宽 {len(key)} 超过 2，CSV 未支持")
-                    w.writerow([name, key[0], key[1] if len(key) > 1 else "", val])
+                    w.writerow([name, key[0], key[1] if len(key) > 1 else "",
+                                key[2] if len(key) > 2 else "", val])
             else:
-                w.writerow([name, "", "", v])
+                w.writerow([name, "", "", "", v])
     print(f"结果已保存: {sol_path}")
 
     # 电力平衡表（doc/电力平衡表.xlsx 模板格式）

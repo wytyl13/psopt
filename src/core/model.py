@@ -251,6 +251,7 @@ class Model:
         """
         return self._binary_var_names
     
+    
     @property
     def num_vars(self) -> int:
         """当前模型变量总数（转求解器）。"""

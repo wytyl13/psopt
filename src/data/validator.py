@@ -12,6 +12,8 @@
 import math
 from typing import Dict, Any, List, Optional
 
+from .reserve import group_reserve_zones, reserve_week_ranges
+
 class DataValidationError(Exception):
     """数据校验异常。"""
     pass
@@ -37,15 +39,47 @@ class DataValidator:
         if not periods or periods <= 0:
             raise DataValidationError(f"system.periods 非法：{periods}（须为正整数）")
 
+        static = sys_data.get("static", {})
+        if self._want("system"):
+            if "enable_re_utilization" in static and not isinstance(static["enable_re_utilization"], bool):
+                raise DataValidationError("system.static.enable_re_utilization 须为布尔值。")
+            for key in ("re_utilization_target", "re_utilization_period_target"):
+                if static.get(key) is not None:
+                    self._check_number(static[key], f"system.static.{key}", lo=0, hi=1)
+        if self._want("renewable") and "fixed_cost_reference_hours" in static:
+            reference_hours = static["fixed_cost_reference_hours"]
+            self._check_number(reference_hours, "system.static.fixed_cost_reference_hours")
+            if reference_hours <= 0:
+                raise DataValidationError("固定运维基准小时数须大于 0。")
+
         # 煤电供暖期标记：coal 模块读取的系统级时序
         if self._want("coal"):
             self._check_curve(sys_data.get("timeseries", {}).get("is_heating_t", []),
                               "01", "system.timeseries.is_heating_t 供暖期标记", expected=8760)
 
-        # 2. 遍历所有 Zone 进行校验
-        for zone in self.data.get("zones", []):
+        # 2. 遍历所有 Zone 进行校验（水电/风光/氢/压空 uid 跨分区查重）
+        hydro_uids: set[str] = set()
+        renewable_uids = {"wind": set(), "pv": set()}
+        zones = self.data["zones"]
+        hydrogen_uids: set[str] = set()
+        caes_uids: set[str] = set()
+        for zone in zones:
             zone_id = zone.get("zone_id", "未命名")
             self._validate_zone(zone, zone_id)
+            if self._want("hydro"):
+                self._check_hydro(zone, zone_id, hydro_uids)
+            if self._want("renewable"):
+                self._check_renewable(zone, zone_id, renewable_uids)
+            if self._want("storage") or self._want("hydrogen"):
+                self._check_hydrogen(zone, zone_id, hydrogen_uids)
+            if self._want("storage") or self._want("caes"):
+                self._check_caes(zone, zone_id, caes_uids)
+            if self._want("system") and "province_id" in zone:
+                province_id = zone["province_id"]
+                if not isinstance(province_id, str) or not province_id.strip():
+                    raise DataValidationError(f"[{zone_id}] province_id 须为非空字符串。")
+        if self._want("system") and any("reserve_requirement" in zone for zone in zones):
+            self._check_matlab_reserve(sys_data, zones)
 
     # ==================== 辅助校验方法 ====================
 
@@ -94,13 +128,12 @@ class DataValidator:
         if self._want("gas"):           self._check_gas(zone, zone_id)
         if self._want("biomass"):       self._check_biomass(zone, zone_id)
         if self._want("nuclear"):       self._check_nuclear(zone, zone_id)
-        if self._want("hydro"):         self._check_hydro(zone, zone_id)
-        if self._want("renewable"):     self._check_renewable(zone, zone_id)
         if self._want("csp"):           self._check_csp(zone, zone_id)
         if self._want("re_integrated"): self._check_re_integrated(zone, zone_id)
         if self._want("storage"):       self._check_storage(zone, zone_id)
+        if self._want("storage") or self._want("battery"):
+            self._check_battery(zone, zone_id)
         if self._want("load"):          self._check_dr(zone, zone_id)
-        if self._want("system"):        self._check_reserve(zone, zone_id)
 
     # ==================== 各模块校验 ====================
 
@@ -200,39 +233,58 @@ class DataValidator:
 
 
     def _check_biomass(self, zone: dict, zone_id: str) -> None:
-        for unit in zone.get("biomass", {}).get("units", []):
+        biomass = zone.get("biomass", {})
+        units = biomass.get("units", [])
+        if not units:
+            return
+
+        system = self.data["system"]
+        self._check_number(system.get("timestep_h"), "生物质 system.timestep_h", lo=1, hi=1, integer=True)
+        reference_hours = system.get("static", {}).get("fixed_cost_reference_hours", 8760)
+        self._check_number(reference_hours, "生物质 fixed_cost_reference_hours")
+        if reference_hours <= 0:
+            raise DataValidationError("生物质固定运维基准小时数须大于 0。")
+        heating_t = biomass.get("is_heating_t", system.get("timeseries", {}).get("is_heating_t"))
+        # is_heating_t 为系统级固定 8760 长度时序（同 coal 节约定，不随 periods 截断）
+        self._check_curve(heating_t, "01", f"[{zone_id}] 生物质供暖期标记", expected=8760)
+
+        for unit in units:
             uid = unit.get("uid", "未知机组")
             p_nom = unit.get("p_nom_wan_kw")
             static = unit.get("static", {})
-            required = [
-                "p_min_ratio_heating", "p_min_ratio_nonheating",
-                "p_max_derate_ratio_heating", "p_max_derate_ratio_nonheating",
-                "fuel_cost_wan_yuan_per_wan_kwh", "fom_wan_yuan_per_wan_kw_year",
-                "annual_energy_max_yi_kwh", "startup_cost_wan_yuan",
-                "shutdown_cost_wan_yuan", "min_up_h", "min_down_h",
-            ]
+            label = f"[{zone_id}] 生物质 {uid}"
+            maintenance_t = unit.get("timeseries", {}).get("maintenance_t")
+            self._check_curve(maintenance_t, "01", f"{label} 检修计划")
 
-            self._check_not_none(p_nom, f"[{zone_id}] 生物质 {uid} 装机容量")
-            for name in required:
-                self._check_not_none(static.get(name), f"[{zone_id}] 生物质 {uid} 参数 {name}")
-            self._check_curve(unit.get("timeseries", {}).get("maintenance_t", []), "01", f"[{zone_id}] 生物质 {uid} 检修计划")
-
-
+            self._check_number(p_nom, f"{label} 装机容量")
             if p_nom <= 0:
-                raise DataValidationError(f"[{zone_id}] 生物质 {uid} 装机容量须大于 0。")
+                raise DataValidationError(f"{label} 装机容量须大于 0。")
             for suffix in ("heating", "nonheating"):
-                p_min_ratio = static[f"p_min_ratio_{suffix}"]
-                p_max_ratio = 1 - static[f"p_max_derate_ratio_{suffix}"]
-                if not 0 <= p_min_ratio <= p_max_ratio <= 1:
-                    raise DataValidationError(f"[{zone_id}] 生物质 {uid} 出力比例上下限非法。")
+                min_key = f"p_min_ratio_{suffix}"
+                derate_key = f"p_max_derate_ratio_{suffix}"
+                self._check_number(static.get(min_key), f"{label} {min_key}", lo=0, hi=1)
+                self._check_number(static.get(derate_key), f"{label} {derate_key}", lo=0, hi=1)
+                if static[min_key] + static[derate_key] > 1 + 1e-9:
+                    raise DataValidationError(f"{label} 出力比例上下限非法。")
+            if static["p_max_derate_ratio_heating"] != static["p_max_derate_ratio_nonheating"]:
+                raise DataValidationError(f"{label} 供暖期与非供暖期的受阻率须一致。")
             for name in (
                 "fuel_cost_wan_yuan_per_wan_kwh", "fom_wan_yuan_per_wan_kw_year",
-                "annual_energy_max_yi_kwh", "startup_cost_wan_yuan", "shutdown_cost_wan_yuan",
+                "startup_cost_wan_yuan", "shutdown_cost_wan_yuan",
             ):
-                if static[name] < 0:
-                    raise DataValidationError(f"[{zone_id}] 生物质 {uid} 参数 {name} 不能为负。")
-            if static["min_up_h"] < 1 or static["min_down_h"] < 1:
-                raise DataValidationError(f"[{zone_id}] 生物质 {uid} 最小启停时间须大于等于 1。")
+                self._check_number(static.get(name), f"{label} {name}", lo=0)
+            energy_key = "period_energy_limit_wan_kwh"
+            if static.get(energy_key) is None:
+                energy_key = "annual_energy_max_yi_kwh"
+            self._check_number(static.get(energy_key), f"{label} {energy_key}", lo=0)
+
+            for name in ("min_up_h", "min_down_h"):
+                self._check_number(static.get(name), f"{label} {name}", lo=1, integer=True)
+            is_heating_unit = static.get("is_heating_unit", False)
+            if not isinstance(is_heating_unit, bool):
+                raise DataValidationError(f"{label} is_heating_unit 须为布尔值。")
+            if is_heating_unit and any(h and m for h, m in zip(heating_t, maintenance_t)):
+                raise DataValidationError(f"{label} 供暖必开时段与计划检修冲突。")
 
 
     def _check_nuclear(self, zone: dict, zone_id: str) -> None:
@@ -253,29 +305,47 @@ class DataValidator:
             self._check_curve(unit.get("timeseries", {}).get("maintenance_t", []), "01", f"[{zone_id}] 核电 {uid} 检修计划")
 
 
-    def _check_hydro(self, zone: dict, zone_id: str) -> None:
+    def _check_hydro(self, zone: dict, zone_id: str, hydro_uids: set[str]) -> None:
         for unit in zone.get("hydro", {}).get("units", []):
-            uid = unit.get("uid", "未知机组")
-            self._check_not_none(unit.get("p_nom_wan_kw"), f"[{zone_id}] 水电 {uid} 装机容量")
-            self._check_not_none(unit.get("type"), f"[{zone_id}] 水电 {uid} 类型 (ror/res)")
-            self._check_curve(unit.get("timeseries", {}).get("forced_output_wan_kw_t", []), "nn", f"[{zone_id}] 水电 {uid} 强迫出力")
-            self._check_curve(unit.get("timeseries", {}).get("expected_output_wan_kw_t", []), "nn", f"[{zone_id}] 水电 {uid} 预想出力")
-            self._check_curve(unit.get("timeseries", {}).get("avg_output_wan_kw_t", []), "nn",f"[{zone_id}] 水电 {uid} 平均出力")
+            uid = unit.get("uid")
+            if not isinstance(uid, str) or not uid.strip():
+                raise DataValidationError(f"[{zone_id}] 水电 uid 须为非空字符串。")
+            if uid in hydro_uids:
+                raise DataValidationError(f"[{zone_id}] 水电 uid 重复：{uid}。")
+            hydro_uids.add(uid)
 
-            # 库容式：弃水惩罚、调节周期值域、period_energy 期数与非负
-            if unit.get("type") == "res":
+            unit_type = unit.get("type")
+            if unit_type not in ("ror", "res"):
+                raise DataValidationError(f"[{zone_id}] 水电 {uid} 类型须为 ror 或 res。")
+            self._check_number(unit.get("p_nom_wan_kw"), f"[{zone_id}] 水电 {uid} 装机容量", lo=0)
+            timeseries = unit.get("timeseries", {})
+            self._check_curve(timeseries.get("forced_output_wan_kw_t", []), "nn", f"[{zone_id}] 水电 {uid} 强迫出力")
+            self._check_curve(timeseries.get("expected_output_wan_kw_t", []), "nn", f"[{zone_id}] 水电 {uid} 预想出力")
+
+            if unit_type == "res":
+                self._check_curve(timeseries.get("avg_output_wan_kw_t", []), "nn", f"[{zone_id}] 水电 {uid} 平均出力")
                 static = unit.get("static", {})
+                if not isinstance(static.get("can_provide_hot_reserve"), bool):
+                    raise DataValidationError(f"[{zone_id}] 库容水电 {uid} can_provide_hot_reserve 须为布尔值。")
                 self._check_not_none(static.get("curtail_water_penalty_wan_yuan_per_wan_kwh"), f"[{zone_id}] 水电 {uid} 弃水惩罚")
                 regulation = static.get("regulation_period")
-                if regulation not in ("day","season", "month", "week"):
+                if regulation not in ("day", "season", "month", "week"):
                     raise DataValidationError(
                         f"[{zone_id}] 库容水电 {uid} regulation_period 非法：{regulation}（只允许 day/season/month/week）")
 
 
-    def _check_renewable(self, zone: dict, zone_id: str) -> None:
+    def _check_renewable(self, zone: dict, zone_id: str, renewable_uids: dict) -> None:
         for res_type, label in (("wind", "风电"), ("pv", "光伏")):
             for farm in zone.get(res_type, {}).get("farms", []):
-                uid = farm.get("uid", f"未知{label}")
+                uid = farm.get("uid")
+                if not isinstance(uid, str) or not uid.strip():
+                    raise DataValidationError(f"[{zone_id}] {label}场站 uid 须为非空字符串。")
+                if uid in renewable_uids[res_type]:
+                    raise DataValidationError(f"[{zone_id}] {label}场站 uid 重复：{uid}。")
+                renewable_uids[res_type].add(uid)
+                if res_type == "wind" and "wind_type" in farm and farm["wind_type"] not in ("onshore", "offshore"):
+                    raise DataValidationError(f"[{zone_id}] 风电 {uid} 的 wind_type 须为 onshore 或 offshore。")
+
                 p_nom = farm.get("p_nom_wan_kw")
                 static = farm.get("static", {})
                 available_t = farm.get("timeseries", {}).get("available_t", [])
@@ -292,7 +362,16 @@ class DataValidator:
 
 
     def _check_csp(self, zone: dict, zone_id: str) -> None:
-        for unit in zone.get("csp", {}).get("units", []):
+        units = zone.get("csp", {}).get("units", [])
+        if not units:
+            return
+
+        reference_hours = self.data["system"].get("static", {}).get("fixed_cost_reference_hours")
+        self._check_number(reference_hours, "system.static.fixed_cost_reference_hours")
+        if reference_hours <= 0:
+            raise DataValidationError("固定运维基准小时数须大于 0。")
+
+        for unit in units:
             uid = unit.get("uid", "未知光热")
             p_nom = unit.get("p_nom_wan_kw")
             static = unit.get("static", {})
@@ -301,8 +380,7 @@ class DataValidator:
                 "tes_capacity_wan_kwh", "tes_charge_max_wan_kw", "tes_discharge_max_wan_kw",
                 "tes_charge_efficiency", "tes_discharge_efficiency", "tes_heat_loss_per_h",
                 "tes_soc_min", "tes_soc_max", "turbine_p_min_ratio",
-                "ramp_up_wan_kw_per_h", "ramp_down_wan_kw_per_h",
-                "fom_wan_yuan_per_wan_kw_year", "vom_wan_yuan_per_wan_kwh",
+                "vom_wan_yuan_per_wan_kwh",
             ]
 
             self._check_not_none(p_nom, f"[{zone_id}] 光热 {uid} 装机")
@@ -310,6 +388,12 @@ class DataValidator:
                 self._check_not_none(static.get(name), f"[{zone_id}] 光热 {uid} 参数 {name}")
             self._check_curve(unit.get("timeseries", {}).get("dni_w_per_m2_t", []), "nn", f"[{zone_id}] 光热 {uid} DNI曲线")
 
+            self._check_number(
+                static.get("fom_wan_yuan_per_wan_kw_year"),
+                f"[{zone_id}] 光热 {uid} 参数 fom_wan_yuan_per_wan_kw_year",
+            )
+            for name in ("ramp_up_wan_kw_per_h", "ramp_down_wan_kw_per_h"):
+                self._check_number(static.get(name), f"[{zone_id}] 光热 {uid} 参数 {name}", lo=0)
 
             if not 0 < static["thermal_to_power_efficiency"] <= 1:
                 raise DataValidationError(f"[{zone_id}] 光热 {uid} 热电转换效率须在 (0, 1] 内。")
@@ -318,21 +402,13 @@ class DataValidator:
             if not 0 <= static["tes_soc_min"] < static["tes_soc_max"] <= 1:
                 raise DataValidationError(f"[{zone_id}] 光热 {uid} 储热 SOC 上下限非法。")
 
-            p_min = p_nom * static["turbine_p_min_ratio"]
-            dt = self.data["system"]["timestep_h"]
-            if static["ramp_up_wan_kw_per_h"] * dt < p_min or static["ramp_down_wan_kw_per_h"] * dt < p_min:
-                raise DataValidationError(f"[{zone_id}] 光热 {uid} 爬坡能力小于最小稳定出力，机组无法正常启停。")
-
 
     def _check_re_integrated(self, zone: dict, zone_id: str) -> None:
         for station in zone.get("re_integrated", {}).get("stations", []):
             uid = station.get("uid", "未知一体化")
-            st_type = station.get("type")
-            self._check_not_none(st_type, f"[{zone_id}] 一体化 {uid} 类型")
-            if st_type == "wind_pv_pumped":
-                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 风光抽模型尚未实现。")
-            if st_type != "wind_pv_battery":
-                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 类型不支持: {st_type}")
+            static = station.get("static")
+            if not isinstance(static, dict) or not isinstance(static.get("allow_grid_charge"), bool):
+                raise DataValidationError(f"[{zone_id}] 一体化 {uid} static.allow_grid_charge 须为布尔值。")
 
             for name, label in (("wind", "风电"), ("pv", "光伏")):
                 resource = station.get(name, {})
@@ -371,43 +447,192 @@ class DataValidator:
                 raise DataValidationError(f"[{zone_id}] 一体化 {uid} 电池投资成本不能为负。")
             if not 0 < battery["om_ratio_per_year"] < 1 or not 0 < battery["replacement_factor"] < 1:
                 raise DataValidationError(f"[{zone_id}] 一体化 {uid} 电池运维比例和替换系数须在 (0, 1) 内。")
-            if station.get("static", {}).get("allow_grid_charge") is not False:
-                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 不允许从外部电网充电。")
+
+
+    def _check_hydrogen(self, zone: dict, zone_id: str, seen_uids: set[str]) -> None:
+        units = zone.get("hydrogen", {}).get("units", [])
+        if not units:
+            return
+
+        system = self.data["system"]
+        self._check_number(system.get("timestep_h"), "氢储能 system.timestep_h", lo=1, hi=1, integer=True)
+        reference_hours = system.get("static", {}).get("fixed_cost_reference_hours")
+        self._check_number(reference_hours, "氢储能 fixed_cost_reference_hours")
+        if reference_hours <= 0:
+            raise DataValidationError("氢储能固定运维基准小时数须大于 0。")
+
+        for unit in units:
+            uid = unit.get("uid")
+            if not isinstance(uid, str) or not uid.strip() or uid in seen_uids:
+                raise DataValidationError(f"[{zone_id}] 氢储能 uid 须为非空字符串且全系统唯一，实际为 {uid!r}。")
+            seen_uids.add(uid)
+            st = unit.get("static", {})
+            label = f"[{zone_id}] 氢储能 {uid}"
+            for key in (
+                "electrolyzer_power_wan_kw", "fuelcell_power_wan_kw", "tank_capacity_kg",
+                "fom_electrolyzer_wan_yuan_per_wan_kw_year", "fom_tank_wan_yuan_per_kg_year",
+                "fom_fuelcell_wan_yuan_per_wan_kw_year",
+            ):
+                self._check_number(st.get(key), f"{label} {key}", lo=0)
+            for key in ("electrolyzer_p_min_ratio", "fuelcell_p_min_ratio",
+                        "tank_sot_min", "tank_sot_max", "tank_self_discharge_per_h"):
+                self._check_number(st.get(key), f"{label} {key}", lo=0, hi=1)
+            if st["tank_sot_min"] > st["tank_sot_max"]:
+                raise DataValidationError(f"{label} tank_sot_min 不得超过 tank_sot_max。")
+            for key in ("electrolyzer_efficiency_kg_per_wan_kwh", "fuelcell_efficiency_kwh_per_kg", "reserve_duration_h"):
+                value = st.get(key)
+                self._check_number(value, f"{label} {key}")
+                if value <= 0:
+                    raise DataValidationError(f"{label} {key} 须大于 0。")
+            self._check_curve(unit.get("timeseries", {}).get("available_t"), "01", f"{label} available_t")
+
+
+    def _check_caes(self, zone: dict, zone_id: str, seen_uids: set[str]) -> None:
+        units = zone.get("caes", {}).get("units", [])
+        if not units:
+            return
+
+        system = self.data["system"]
+        self._check_number(system.get("timestep_h"), "压空 system.timestep_h", lo=1, hi=1, integer=True)
+        reference_hours = system.get("static", {}).get("fixed_cost_reference_hours")
+        self._check_number(reference_hours, "压空 fixed_cost_reference_hours")
+        if reference_hours <= 0:
+            raise DataValidationError("压空固定运维基准小时数须大于 0。")
+
+        fuel_keys = ("fuel_consumption_per_wan_kwh", "fuel_price_wan_yuan_per_unit")
+        for unit in units:
+            uid = unit.get("uid")
+            if not isinstance(uid, str) or not uid.strip() or uid in seen_uids:
+                raise DataValidationError(f"[{zone_id}] 压空 uid 须为非空字符串且全系统唯一，实际为 {uid!r}。")
+            seen_uids.add(uid)
+            st = unit.get("static", {})
+            label = f"[{zone_id}] 压空 {uid}"
+
+            for key in ("power_wan_kw", "energy_wan_kwh"):
+                self._check_number(unit.get(key), f"{label} {key}", lo=0)
+            for key in ("om_power_wan_yuan_per_wan_kw_year", "om_energy_wan_yuan_per_wan_kwh_year"):
+                self._check_number(st.get(key), f"{label} {key}", lo=0)
+            for key in ("eta_charge", "eta_discharge"):
+                efficiency = st.get(key)
+                self._check_number(efficiency, f"{label} {key}")
+                if not 0 < efficiency <= 1:
+                    raise DataValidationError(f"{label} {key} 须在 (0, 1] 内。")
+            for key in ("discharge_p_min_ratio", "self_discharge_per_h", "soc_min", "soc_max"):
+                self._check_number(st.get(key), f"{label} {key}", lo=0, hi=1)
+            if st["soc_min"] > st["soc_max"]:
+                raise DataValidationError(f"{label} soc_min 不得超过 soc_max。")
+
+            duration = st.get("reserve_duration_h")
+            self._check_number(duration, f"{label} reserve_duration_h")
+            if duration <= 0:
+                raise DataValidationError(f"{label} reserve_duration_h 须大于 0。")
+
+            # 对应 MATLAB 补燃列校验：两项同时缺省表示不计补燃，两项齐全时均须非负且有限。
+            fuel_fields = [key for key in fuel_keys if key in st]
+            if fuel_fields and len(fuel_fields) != len(fuel_keys):
+                raise DataValidationError(f"{label} 补燃气耗和气价须成对提供。")
+            for key in fuel_fields:
+                value = st[key]
+                self._check_number(value, f"{label} {key}")
+                if value < 0:
+                    raise DataValidationError(f"{label} {key} 不得为负。")
 
 
     def _check_storage(self, zone: dict, zone_id: str) -> None:
-        # 氢储能
-        for unit in zone.get("hydrogen", {}).get("units", []):
-            uid = unit.get("uid", "未知氢储能")
-            self._check_not_none(unit.get("static", {}).get("electrolyzer_power_wan_kw"), f"[{zone_id}] 氢储能 {uid} 电解槽功率")
-            self._check_not_none(unit.get("static", {}).get("fuelcell_power_wan_kw"), f"[{zone_id}] 氢储能 {uid} 燃料电池功率")
-
-        # 压缩空气储能
-        for unit in zone.get("caes", {}).get("units", []):
-            uid = unit.get("uid", "未知CAES")
-            self._check_not_none(unit.get("power_wan_kw"), f"[{zone_id}] CAES {uid} 功率")
-            self._check_not_none(unit.get("energy_wan_kwh"), f"[{zone_id}] CAES {uid} 能量")
-
-        # 电池储能
-        for unit in zone.get("battery", {}).get("units", []):
-            uid = unit.get("uid", "未知电池")
-            self._check_not_none(unit.get("power_wan_kw"), f"[{zone_id}] 电池 {uid} 功率")
-            self._check_not_none(unit.get("energy_wan_kwh"), f"[{zone_id}] 电池 {uid} 能量")
-            self._check_not_none(unit.get("static", {}).get("eta_charge"), f"[{zone_id}] 电池 {uid} 充电效率")
-
         # 抽水蓄能
-        for unit in zone.get("pumped_hydro", {}).get("units", []):
-            uid = unit.get("uid", "未知抽蓄")
-            static = unit.get("static", {})
-            self._check_not_none(unit.get("p_nom_wan_kw"), f"[{zone_id}] 抽蓄 {uid} 装机")
-            self._check_not_none(unit.get("energy_wan_kwh"), f"[{zone_id}] 抽蓄 {uid} 容量")
-            self._check_not_none(static.get("eta_gen"), f"[{zone_id}] 抽蓄 {uid} 发电效率")
-            if static.get("pump_mode") == "variable_speed":
-                raise DataValidationError(
-                    f"[{zone_id}] 抽蓄 {uid} 为 variable_speed，当前模型暂不支持；"
-                    "需补充变速抽水最小、最大功率参数 "
-                    "pump_p_min_wan_kw 和 pump_p_max_wan_kw。"
-                )
+        ps_units = zone.get("pumped_hydro", {}).get("units", [])
+        if not ps_units:
+            return
+
+        system = self.data["system"]
+        reference_hours = system.get("static", {}).get("fixed_cost_reference_hours")
+        self._check_number(reference_hours, "抽蓄 fixed_cost_reference_hours")
+        if reference_hours <= 0:
+            raise DataValidationError("抽蓄固定运维基准小时数须大于 0。")
+
+        for unit in ps_units:
+            uid = unit.get("uid")
+            if not isinstance(uid, str) or not uid.strip():
+                raise DataValidationError(f"[{zone_id}] 抽蓄 uid 须为非空字符串。")
+            st = unit.get("static", {})
+            label = f"[{zone_id}] 抽蓄 {uid}"
+            for key in ("p_nom_wan_kw", "energy_wan_kwh"):
+                self._check_number(unit.get(key), f"{label} {key}", lo=0)
+            self._check_number(st.get("fom_wan_yuan_per_wan_kw_year"),
+                               f"{label} fom_wan_yuan_per_wan_kw_year", lo=0)
+
+            for key in ("eta_gen", "eta_pump"):
+                efficiency = st.get(key)
+                self._check_number(efficiency, f"{label} {key}")
+                if not 0 < efficiency <= 1:
+                    raise DataValidationError(f"{label} {key} 须在 (0, 1] 内。")
+            for key in ("soc_min", "soc_max"):
+                self._check_number(st.get(key), f"{label} {key}")
+            if not 0 <= st["soc_min"] <= st["soc_max"] <= 1:
+                raise DataValidationError(f"{label} 须满足 0 ≤ soc_min ≤ soc_max ≤ 1。")
+
+            # 抽水边界统一满足 0 ≤ P_p,min ≤ P_p,max，模式决定区间是否退化为定值。
+            for key in ("pump_p_min_wan_kw", "pump_p_max_wan_kw"):
+                self._check_number(st.get(key), f"{label} {key}")
+            pump_min = st["pump_p_min_wan_kw"]
+            pump_max = st["pump_p_max_wan_kw"]
+            if not 0 <= pump_min <= pump_max:
+                raise DataValidationError(f"{label} 须满足 0 ≤ pump_p_min_wan_kw ≤ pump_p_max_wan_kw。")
+            mode = st.get("pump_mode")
+            if mode not in ("fixed_speed", "variable_speed"):
+                raise DataValidationError(f"{label} pump_mode 须为 fixed_speed 或 variable_speed。")
+            if mode == "fixed_speed" and pump_min != pump_max:
+                raise DataValidationError(f"{label} 定速抽水功率上下限须相等。")
+            if mode == "variable_speed" and pump_min == pump_max:
+                raise DataValidationError(f"{label} 变速抽水功率下限须小于上限。")
+
+            duration = st.get("reserve_duration_h")
+            self._check_number(duration, f"{label} reserve_duration_h")
+            if duration <= 0:
+                raise DataValidationError(f"{label} reserve_duration_h 须大于 0。")
+            self._check_curve(unit.get("timeseries", {}).get("maintenance_t"), "01", f"{label} maintenance_t")
+
+
+    def _check_battery(self, zone: dict, zone_id: str) -> None:
+        units = zone.get("battery", {}).get("units", [])
+        if not units:
+            return
+
+        system = self.data["system"]
+        self._check_number(system.get("timestep_h"), "电池 system.timestep_h", lo=1, hi=1)
+        reference_hours = system.get("static", {}).get("fixed_cost_reference_hours", 8760)
+        self._check_number(reference_hours, "电池 fixed_cost_reference_hours")
+        if reference_hours <= 0:
+            raise DataValidationError("电池固定运维基准小时数须大于 0。")
+
+        for unit in units:
+            uid = unit.get("uid")
+            if not isinstance(uid, str) or not uid.strip():
+                raise DataValidationError(f"[{zone_id}] 电池 uid 须为非空字符串。")
+            label = f"[{zone_id}] 电池 {uid}"
+            st = unit.get("static", {})
+            for key in ("power_wan_kw", "energy_wan_kwh"):
+                self._check_number(unit.get(key), f"{label} {key}", lo=0)
+            for key in ("eta_charge", "eta_discharge"):
+                efficiency = st.get(key)
+                self._check_number(efficiency, f"{label} {key}", hi=1)
+                if efficiency <= 0:
+                    raise DataValidationError(f"{label} {key} 须大于 0。")
+            for key in ("self_discharge_per_h", "soc_min", "soc_max"):
+                self._check_number(st.get(key), f"{label} {key}", lo=0, hi=1)
+            if st["soc_min"] > st["soc_max"]:
+                raise DataValidationError(f"{label} soc_min 不得超过 soc_max。")
+            for key in ("capex_power_wan_yuan_per_wan_kw", "capex_energy_wan_yuan_per_wan_kwh", "om_ratio_per_year"):
+                self._check_number(st.get(key), f"{label} {key}", lo=0)
+
+            can_provide_reserve = st.get("can_provide_hot_reserve", True)
+            if not isinstance(can_provide_reserve, bool):
+                raise DataValidationError(f"{label} can_provide_hot_reserve 须为布尔值。")
+            if can_provide_reserve:
+                duration = st.get("reserve_duration_h")
+                self._check_number(duration, f"{label} reserve_duration_h")
+                if duration <= 0:
+                    raise DataValidationError(f"{label} reserve_duration_h 须大于 0。")
 
 
     def _check_dr(self, zone: dict, zone_id: str) -> None:
@@ -425,7 +650,44 @@ class DataValidator:
                     raise DataValidationError(f"数值非法: [{zone_id}] 需求响应 {comp_uid} 逐时削减上限超过潜力（{max(cut_max)} > {potential}）。")
 
 
-    def _check_reserve(self, zone: dict, zone_id: str) -> None:
-        reserve = zone.get("reserve_requirement", {})
-        self._check_not_none(reserve.get("static", {}).get("hot_ratio"), f"[{zone_id}] 热备用比例")
-        # 周峰值基准由 system.py 从负荷曲线自算（2026-11-10），weekly_max_load_wan_kw 输入键已废除
+    def _check_matlab_reserve(self, system: dict, zones: list[dict]) -> None:
+        static = system["static"]
+        if not isinstance(static.get("enforce_system_reserve"), bool):
+            raise DataValidationError("system.static.enforce_system_reserve 须为布尔值。")
+        self._check_number(system.get("timestep_h"), "省级备用 system.timestep_h", lo=1, hi=1, integer=True)
+        self._check_number(system.get("periods"), "省级备用 system.periods", lo=1, integer=True)
+        price_keys = ("hot_reserve_shortage_wan_yuan_per_wan_kwh", "cold_reserve_shortage_wan_yuan_per_wan_kwh")
+        for key in price_keys:
+            price = static.get(key)
+            self._check_number(price, f"system.static.{key}")
+            if price <= 0:
+                raise DataValidationError(f"system.static.{key} 须大于 0。")
+        try:
+            reserve_week_ranges(system)
+        except (TypeError, ValueError) as exc:
+            raise DataValidationError(f"省级备用仿真时段非法：{exc}") from exc
+
+        for zone in zones:
+            if not zone.get("province_id"):
+                raise DataValidationError(f"[{zone['zone_id']}] 省级备用须提供 province_id。")
+            shed_price = zone["load"]["static"].get("shed_penalty_wan_yuan_per_wan_kwh")
+            if shed_price is not None:
+                self._check_number(shed_price, f"[{zone['zone_id']}] 失负荷惩罚单价")
+                # MATLAB c_hot_shortage、c_cold_shortage 均须小于 c_shed，优先保障实际供电。
+                for key in price_keys:
+                    if static[key] >= shed_price:
+                        raise DataValidationError(f"[{zone['zone_id']}] {key} 须小于失负荷惩罚单价。")
+        for province_id, area_zones in group_reserve_zones(zones).items():
+            # 同省各分区共用省级比例；周峰值由 system.py 从负荷曲线自算（2026-11-10
+            # 待办⑬选 A），weekly_max_load_wan_kw 输入键已废除，不在此校验。
+            expected = None
+            for zone in area_zones:
+                label = f"[{province_id}/{zone['zone_id']}] 省级备用"
+                reserve = zone.get("reserve_requirement", {})
+                ratios = reserve.get("static", {})
+                for key in ("hot_ratio", "cold_ratio"):
+                    self._check_number(ratios.get(key), f"{label} {key}", lo=0, hi=1)
+                config = ratios["hot_ratio"], ratios["cold_ratio"]
+                if expected is not None and config != expected:
+                    raise DataValidationError(f"{label} 同省各分区的备用比例须一致。")
+                expected = config

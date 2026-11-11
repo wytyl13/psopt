@@ -56,7 +56,8 @@ def build_network(model: Model, zone_data: dict, sys_data: dict, all_zones_data:
     # ─────────────────────────────────────────────────────────────────────────────
     gen_expr = {t: 0.0 for t in range(T)}
 
-    # 机组型电源：各段 units 累加同名出力变量（键 (uid,t)，13 组取数名单见网络对照文档）
+    # 机组型电源：各段 units 累加同名出力变量（键 (uid,t)，13 组取数名单见网络对照文档）；
+    # 段无设备时不取变量组（对应模块可能未建，如单模块测试）
     for seg, var_name in [
         ("coal", "P_coal"),
         ("gas", "P_gas"),
@@ -65,23 +66,31 @@ def build_network(model: Model, zone_data: dict, sys_data: dict, all_zones_data:
         ("hydro", "P_hydro"),
         ("csp", "P_csp"),
     ]:
+        units = zone_data.get(seg, {}).get("units", [])
+        if not units:
+            continue
         P = model.get_var(var_name)
-        for unit in zone_data.get(seg, {}).get("units", []):
+        for unit in units:
             for t in range(T):
                 gen_expr[t] = gen_expr[t] + P[unit["uid"], t]
 
     # 风电与光伏（实际出力）
     for res_type in ["wind", "pv"]:
+        farms = zone_data.get(res_type, {}).get("farms", [])
+        if not farms:
+            continue
         P_act = model.get_var(f"P_{res_type}_act")
-        for farm in zone_data.get(res_type, {}).get("farms", []):
+        for farm in farms:
             for t in range(T):
                 gen_expr[t] = gen_expr[t] + P_act[farm["uid"], t]
 
     # 新能源一体化（对外净出力 P_fr_out，站内充电已在站内平衡扣除）
-    P_fr = model.get_var("P_fr_out")
-    for st_data in zone_data.get("re_integrated", {}).get("stations", []):
-        for t in range(T):
-            gen_expr[t] = gen_expr[t] + P_fr[st_data["uid"], t]
+    stations = zone_data.get("re_integrated", {}).get("stations", [])
+    if stations:
+        P_fr = model.get_var("P_fr_out")
+        for st_data in stations:
+            for t in range(T):
+                gen_expr[t] = gen_expr[t] + P_fr[st_data["uid"], t]
 
 
     # ─────────────────────────────────────────────────────────────────────────────
@@ -93,9 +102,12 @@ def build_network(model: Model, zone_data: dict, sys_data: dict, all_zones_data:
         ("hydrogen", "P_h2_fc", "P_h2_el"),
         ("caes", "P_caes_d", "P_caes_c"),
     ]:
+        units = zone_data.get(seg, {}).get("units", [])
+        if not units:
+            continue
         P_d = model.get_var(var_d)
         P_c = model.get_var(var_c)
-        for unit in zone_data.get(seg, {}).get("units", []):
+        for unit in units:
             for t in range(T):
                 gen_expr[t] = gen_expr[t] + P_d[unit["uid"], t] - P_c[unit["uid"], t]
 

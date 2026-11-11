@@ -1,10 +1,5 @@
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
+# src/psopt/models/hydro.py
 """
-@Time    : 2026/11/07 16:22
-@Author  : niyilong and zhaotianhe
-@File    : hydro.py
-
 常规水电运行模型构建模块。
 
 Word 对应关系：
@@ -14,8 +9,6 @@ Word 对应关系：
 
 单位约定：功率为万千瓦，电量为万千瓦时，成本为万元。
 """
-
-
 from ..core.model import Model
 from ..core.expr import Expr
 import datetime
@@ -36,8 +29,8 @@ def build_hydro(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     # P_hydro[uid, t] 表示机组 uid 在时段 t 的实际发电功率。
     P = model.add_var("P_hydro", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=float('inf'), vtype='C')
 
-	    # Word 2.1.5「（1）出力上下限约束」中的向上旋转备用 R_i,t^hydro。
-	    # Word 公式：R_i,t^hydro >= 0；代码通过变量下界 lb=0 实现。
+    # Word 2.1.5「（1）出力上下限约束」中的向上旋转备用 R_i,t^hydro。
+    # Word 公式：R_i,t^hydro >= 0；代码通过变量下界 lb=0 实现。
     # 径流式水电及不具备备用能力的库容式水电在后续约束中固定 R=0。
     R = model.add_var("R_hydro", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=float('inf'), vtype='C')
 
@@ -51,11 +44,16 @@ def build_hydro(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             if period_type == "day":
                 key = current_time.date()
             elif period_type == "week":
-                key = current_time.isocalendar()[:2]
+                # 与 MATLAB 一致，用本周周日的日期标记调节周期。
+                days_since_sunday = (current_time.weekday() + 1) % 7
+                key = current_time.date() - datetime.timedelta(days=days_since_sunday)
             elif period_type == "month":
                 key = current_time.year, current_time.month
             elif period_type == "season":
-                key = current_time.year, (current_time.month - 1) // 3
+                # 冬季为 12–2 月，12 月归入下一年的冬季。其余季节从 3、6、9 月开始。
+                month = current_time.month
+                season_year = current_time.year + (month == 12)
+                key = season_year, (month % 12) // 3
             else:
                 raise ValueError(f"未知的水电调节周期: {period_type}")
             periods.setdefault(key, []).append(t)
@@ -70,12 +68,12 @@ def build_hydro(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         st = unit["static"]
         ts = unit["timeseries"]
 
-	        # Word 符号对应：forced_t -> P_i,t^hydro,for，expected_t -> P_i,t^hydro,exp。
+        # Word 符号对应：forced_t -> P_i,t^hydro,for，expected_t -> P_i,t^hydro,exp。
         forced_t = ts["forced_output_wan_kw_t"]
         expected_t = ts["expected_output_wan_kw_t"]
 
         # Word 2.1.4/2.1.5「三、运行成本」：固定运行维护成本。
-	        # Word 公式：C_hydro^fix = Σ_i c_i^hydro,fix * P_i^hydro,rated。
+        # Word 公式：C_hydro^fix = Σ_i c_i^hydro,fix * P_i^hydro,rated。
         # 当前循环计算单台机组的 c_i^hydro,fix * P_i^hydro,rated。
         fom = st.get("fom_wan_yuan_per_wan_kw_year", 0.0) * p_nom
         total_cost = total_cost + fom
@@ -84,13 +82,13 @@ def build_hydro(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             # ---------------- Word 2.1.4 径流式水电运行模型 ----------------
             for t in range(T):
                 # Word 2.1.4「二、运行约束」：径流式水电实际有功出力约束。
-	                # Word 公式：P_i,t^hydro,for <= P_i,t^hydro <= P_i,t^hydro,exp。
+                # Word 公式：P_i,t^hydro,for <= P_i,t^hydro <= P_i,t^hydro,exp。
                 # 代码将双边约束拆分为下限和上限两条约束；当强迫出力等于
                 # 预想出力时，实际出力被固定在该值。
                 model.add_constr(P[uid, t] >= forced_t[t], name=f"hydro_ror_pmin_{uid}_{t}")
                 model.add_constr(P[uid, t] <= expected_t[t], name=f"hydro_ror_pmax_{uid}_{t}")
 
-	                # 工程实现约束：Word 2.1.4 未设置径流式水电备用变量，
+                # 工程实现约束：Word 2.1.4 未设置径流式水电备用变量，
                 # 因此将共用变量 R_hydro 固定为 0。
                 model.add_constr(R[uid, t] == 0, name=f"hydro_ror_r_{uid}_{t}")
         
@@ -98,10 +96,11 @@ def build_hydro(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             # ---------------- Word 2.1.5 库容式水电运行模型 ----------------
             periods = get_periods(st["regulation_period"])
 
-	            # Word 2.1.5「（2）周期可发电量约束」中的平均可发功率。
+            # Word 2.1.5「（2）周期可发电量约束」中的平均可发功率。
             # avg_t 对应逐时展开后的 P_i,t^hydro,avg。
             avg_t = ts["avg_output_wan_kw_t"]
             curtail_penalty = st.get("curtail_water_penalty_wan_yuan_per_wan_kwh", 0.0)
+            reserve_cap = p_nom if st["can_provide_hot_reserve"] else 0.0
 
             # Word 2.1.5「四、弃水量及弃水惩罚」：弃水对应电量
             # E_i,s^hydro,curt，且 E_i,s^hydro,curt >= 0。
@@ -114,32 +113,31 @@ def build_hydro(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             )
 
             for t in range(T):
-	                # Word 2.1.5「（1）出力上下限约束」。
-	                # Word 公式①：P_i,t^hydro,for <= P_i,t^hydro。
-	                # Word 公式②：P_i,t^hydro <= P_i,t^hydro,exp - R_i,t^hydro。
-	                # 代码等价形式：P_i,t^hydro + R_i,t^hydro <= P_i,t^hydro,exp。
+                # Word 2.1.5「（1）出力上下限约束」。
+                # Word 公式①：P_i,t^hydro,for <= P_i,t^hydro。
+                # Word 公式②：P_i,t^hydro <= P_i,t^hydro,exp - R_i,t^hydro。
+                # 代码等价形式：P_i,t^hydro + R_i,t^hydro <= P_i,t^hydro,exp。
                 model.add_constr(P[uid, t] >= forced_t[t], name=f"hydro_res_pmin_{uid}_{t}")
                 model.add_constr(P[uid, t] + R[uid, t] <= expected_t[t], name=f"hydro_res_pmax_{uid}_{t}")
 
-	                # 工程实现约束：can_provide_hot_reserve=False 表示该机组
-                # 不参与向上旋转备用，因此固定 R_i,t^hydro = 0。
-                if not st["can_provide_hot_reserve"]:
-                    model.add_constr(R[uid, t] == 0, name=f"hydro_res_r_{uid}_{t}")
+                # MATLAB 热备用上限：0 ≤ R_i,t ≤ CAP_i × CanHotReserve_i。
+                # 能力标志为 1 时按额定容量限额，为 0 时备用固定为零。
+                model.add_constr(R[uid, t] <= reserve_cap, name=f"hydro_res_rmax_{uid}_{t}")
 
-	            # Word 2.1.5「（2）周期可发电量约束」及
+            # Word 2.1.5「（2）周期可发电量约束」及
             # 「四、弃水量及弃水惩罚」。
             for s, times_in_period in enumerate(periods):
-	                # Word 周期实际发电量与预留备用对应的可用发电能力：Σ_{t∈T_s}(P_i,t^hydro + R_i,t^hydro) * Δt。
+                # Word 周期实际发电量与预留备用对应的可用发电能力：Σ_{t∈T_s}(P_i,t^hydro + R_i,t^hydro) * Δt。
                 period_gen = sum((P[uid, t] + R[uid, t]) * dt for t in times_in_period)
 
-	                # Word 可发电量定义：E_i,s^hydro = P_i,s^hydro,avg * H_s * Δt。
+                # Word 可发电量定义：E_i,s^hydro = P_i,s^hydro,avg * H_s * Δt。
                 # 输入数据已展开为逐时平均出力，故使用等价离散形式：
-	                # 代码等价形式：E_i,s^hydro = Σ_{t∈T_s} P_i,t^hydro,avg * Δt。
+                # 代码等价形式：E_i,s^hydro = Σ_{t∈T_s} P_i,t^hydro,avg * Δt。
                 available_energy = sum(avg_t[t] * dt for t in times_in_period)
 
-	                # Word「周期可发电量约束」：Σ_{t∈T_s}(P_i,t^hydro + R_i,t^hydro) * Δt <= E_i,s^hydro。
-	                # Word「弃水对应电量定义」：E_i,s^hydro,curt = E_i,s^hydro - Σ_{t∈T_s}(P_i,t^hydro + R_i,t^hydro) * Δt。
-	                # Word「弃水电量非负约束」：E_i,s^hydro,curt >= 0。
+                # Word「周期可发电量约束」：Σ_{t∈T_s}(P_i,t^hydro + R_i,t^hydro) * Δt <= E_i,s^hydro。
+                # Word「弃水对应电量定义」：E_i,s^hydro,curt = E_i,s^hydro - Σ_{t∈T_s}(P_i,t^hydro + R_i,t^hydro) * Δt。
+                # Word「弃水电量非负约束」：E_i,s^hydro,curt >= 0。
                 # 代码将以上公式合并为等价的水能平衡等式；弃水非负性
                 # 由 E_curt 的变量下界保证。
                 model.add_constr(
@@ -148,7 +146,7 @@ def build_hydro(model: Model, zone_data: dict, sys_data: dict) -> Expr:
                 )
 
                 # Word 2.1.5「四、弃水量及弃水惩罚」：弃水惩罚成本。
-	                # Word 公式：C_hydro^curt = Σ_i Σ_s c_i^hydro,curt * E_i,s^hydro,curt。
+                # Word 公式：C_hydro^curt = Σ_i Σ_s c_i^hydro,curt * E_i,s^hydro,curt。
                 total_cost = total_cost + E_curt[uid, s] * curtail_penalty
 
     # 返回水电固定运维成本与弃水惩罚成本之和，供系统总目标函数汇总。

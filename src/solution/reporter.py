@@ -11,6 +11,8 @@ from typing import Any, Dict
 import pandas as pd
 import logging
 
+from ..data.reserve import group_reserve_zones, reserve_demands
+
 logger = logging.getLogger(__name__)
 
 # 电力平衡表列序（对齐 doc/电力平衡表.xlsx 模板；相对模板：删「一体化抽」加「光热」，
@@ -143,31 +145,21 @@ class Reporter:
                 f = f_inter.get((ch["name"], t), 0.0)
                 col["送电曲线"][t] += f if ch.get("from_zone") in zone_ids else -f
 
-        # 4. 备用三列（水火备用含电池/抽蓄热备用；需求按周最大负荷，同 system.py 53 周口径）
+        # 4. 备用三列（水火备用含电池/抽蓄/氢/压空热备用，同 system.py HOT_RESERVE_SOURCES 口径）
         for t in range(T):
             for var, dst in (("R_hot_coal", "水火备用（含电池抽蓄）"), ("R_hot_gas", "水火备用（含电池抽蓄）"),
                              ("R_hydro", "水火备用（含电池抽蓄）"), ("R_bat_hot", "水火备用（含电池抽蓄）"),
-                             ("R_ps_hot", "水火备用（含电池抽蓄）"), ("R_cold_coal", "停备可用"),
+                             ("R_ps_hot", "水火备用（含电池抽蓄）"), ("R_h2_hot", "水火备用（含电池抽蓄）"),
+                             ("R_caes_hot", "水火备用（含电池抽蓄）"), ("R_cold_coal", "停备可用"),
                              ("R_cold_gas", "停备可用")):
                 col[dst][t] += sum(v for key, v in g(var).items() if key[1] == t)
 
-        for zone in self.data.get("zones", []):
-            res_req = zone.get("reserve_requirement", {})
-            hot_ratio = res_req.get("static", {}).get("hot_ratio", 0.0)
-            cold_ratio = res_req.get("static", {}).get("cold_ratio", 0.0)
-            # 周峰值同 system.py 自算（MATLAB L814-821：负荷曲线逐周取 max，weekly_max_load_wan_kw 输入键已废除）
-            load_t = zone["load"]["timeseries"]["p_load_wan_kw_t"]
-            for w_idx in range(53):
-                start_t = w_idx * 168
-                end_t = min(start_t + 168, T)
-                if start_t >= T:
-                    break
-                # if w_idx >= len(weekly_max_load):
-                #     break
-                max_load_w = max(load_t[start_t:end_t])
-                for t in range(start_t, end_t):
-                    col["旋转备用"][t] += hot_ratio * max_load_w
-                    col["停备需求"][t] += cold_ratio * max_load_w
+        # 备用需求列：同 system.py 周峰值自算口径（reserve.py 周一对齐自然周，比例 × 周峰）
+        reserve_zones = [z for z in self.data.get("zones", []) if "reserve_requirement" in z]
+        for area_zones in group_reserve_zones(reserve_zones).values():
+            for t, hot_required, cold_required in reserve_demands(self.data["system"], area_zones):
+                col["旋转备用"][t] += hot_required
+                col["停备需求"][t] += cold_required
 
         # 5. 派生四列 + 日期，按列序组装
         rows = []

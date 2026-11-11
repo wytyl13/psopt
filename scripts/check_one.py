@@ -7,8 +7,8 @@
 
 单模块 LP 核对脚本：逐模块构建、导出 LP 并核对变量组/约束族/目标段结构。
 
-用法：改 __main__ 处 models 列表（BUILDS 的键，可多个），然后运行
-  python scripts/check_one.py
+用法：命令行传模块名（BUILDS 的键，可多个），或改 __main__ 处默认列表，然后运行
+  python scripts/check_one.py biomass csp
 每模块输出三项：变量组明细（与 NumVars 互核）、LP 约束族行数
 （对手算预期表 EXPECTED_CONSTRS）、目标段结构（EXPECTED_OBJECTIVE：
 变量族进出、零成本变量、二次项归属）。
@@ -44,15 +44,16 @@ os.makedirs("output", exist_ok=True)
 # ─────────────────────────────────────────────────────────────────────────────
 
 BUILDS = {
-    "coal": build_coal, 
-    "gas": build_gas, 
+    "coal": build_coal,
+    "gas": build_gas,
     "biomass": build_biomass,
-    "nuclear": build_nuclear, 
-    "hydro": build_hydro, 
+    "nuclear": build_nuclear,
+    "hydro": build_hydro,
     "renewable": build_renewable,
-    "csp": build_csp, 
+    "csp": build_csp,
     "re_integrated": build_re_integrated,
-    "storage": build_storage, 
+    "battery": build_storage,
+    "storage": build_storage,
     "load": build_load_and_dr
 }
 
@@ -92,6 +93,78 @@ EXPECTED_CONSTRS = {
         "gas_init_pmin": 19, "gas_init_pmax": 19,
         "gas_min_up": 361, "gas_min_down": 399,
     },
+    # 24h、7 台（对方 2026-11 合入版：启停优化决策 u_bio/y_st/y_sd + V/W 递推计数；
+    # start/stop_count 前缀含 initial 行：175=168 逐时 + 7 初值）
+    "biomass": {
+        "bio_logic": 168, "bio_mutex": 168, "bio_maint": 168,
+        "bio_pmin": 168, "bio_pmax": 168,
+        "bio_min_up": 168, "bio_min_down": 168,
+        "bio_annual_energy": 7,
+        "bio_start_count": 175, "bio_start_online": 168, "bio_start_prev_offline": 168,
+        "bio_stop_count": 175, "bio_stop_offline": 168, "bio_stop_prev_online": 168,
+    },
+    # 24h、5 台：120=5×24；初态边界 2 条/台（P_nuc_init 新增）
+    "nuclear": {
+        "nuc_state": 120, "nuc_pmin": 120, "nuc_pmax": 120,
+        "nuc_ramp_up": 120, "nuc_ramp_down": 120,
+        "nuc_init_pmin": 5, "nuc_init_pmax": 5,
+    },
+    # 24h、4 台全库容式：96=4×24；balance 为调节期电量平衡每台 1 条（年度）
+    "hydro": {
+        "hydro_res_balance": 4,
+        "hydro_res_pmin": 96, "hydro_res_pmax": 96, "hydro_res_rmax": 96,
+    },
+    # 24h、风 2 场 + 光 1 场：P_act+P_curt=available 平衡式
+    "renewable": {
+        "wind_balance": 48, "pv_balance": 24,
+    },
+    # 24h、1 台：14 族×24 + 循环 1 + 初态 4（E/P/u_csp_initial 新增）
+    "csp": {
+        "csp_unit_commitment": 24, "csp_start_stop_mutex": 24,
+        "csp_power_min": 24, "csp_power_max": 24, "csp_power_conversion": 24,
+        "csp_ramp_up": 24, "csp_ramp_down": 24,
+        "csp_heat_balance": 24, "csp_storage_balance": 24,
+        "csp_storage_min": 24, "csp_storage_max": 24,
+        "csp_charge_max": 24, "csp_charge_solar_limit": 24, "csp_discharge_max": 24,
+        "csp_storage_cycle": 1,
+        "csp_initial_power_min": 1, "csp_initial_power_max": 1,
+        "csp_initial_storage_min": 1, "csp_initial_storage_max": 1,
+    },
+    # 24h、1 站：11 族×24 + 末时 SOC 1 + 初态 2（E_fr_es_initial 新增）
+    "re_integrated": {
+        "fr_w_bal": 24, "fr_pv_bal": 24, "fr_out_bal": 24,
+        "fr_charge_src": 24, "fr_ch_dis_mutex": 24,
+        "fr_ch_max": 24, "fr_dis_max": 24, "fr_grid_ch_max": 24,
+        "fr_soc_bal": 24, "fr_soc_min": 24, "fr_soc_max": 24,
+        "fr_soc_initial_min": 1, "fr_soc_initial_max": 1, "fr_soc_final": 1,
+    },
+    # 电池单独入口（zone 过滤只建电化学储能）：soc_min/max 25=24 逐时 + 1 初值行
+    "battery": {
+        "bat_ch_max": 24, "bat_dis_max": 24,
+        "bat_soc_min": 25, "bat_soc_max": 25, "bat_soc_bal": 24, "bat_soc_final": 1,
+        "bat_hot_power": 24, "bat_hot_energy": 24,
+    },
+    # 储能全家桶 876 = 电池 171 + 压空 195 + 氢 267 + 抽蓄 243；
+    # h2_bal 前缀含 bal_final 行（25=24 逐时 + 1 末时）；四设备均含初值边界与热备用电量校验
+    "storage": {
+        "bat_ch_max": 24, "bat_dis_max": 24,
+        "bat_soc_min": 25, "bat_soc_max": 25, "bat_soc_bal": 24, "bat_soc_final": 1,
+        "bat_hot_power": 24, "bat_hot_energy": 24,
+        "caes_mutex": 24, "caes_ch_max": 24, "caes_dis_min": 24,
+        "caes_soc_bal": 24, "caes_soc_min": 24, "caes_soc_max": 24, "caes_soc_final": 1,
+        "caes_initial_min": 1, "caes_initial_max": 1,
+        "caes_hot_power": 24, "caes_hot_energy": 24,
+        "h2_el_available": 24, "h2_el_min": 24, "h2_el_max": 24,
+        "h2_fc_min": 24, "h2_fc_max": 24, "h2_mutex": 24,
+        "h2_sot_min": 24, "h2_sot_max": 24, "h2_bal": 25,
+        "h2_initial_min": 1, "h2_initial_max": 1,
+        "h2_hot_power": 24, "h2_hot_inventory": 24,
+        "ps_mutex": 24, "ps_gen_maint": 24, "ps_pump_maint": 24,
+        "ps_pump_min": 24, "ps_pump_max": 24,
+        "ps_soc_bal": 24, "ps_soc_min": 24, "ps_soc_max": 24, "ps_soc_final": 1,
+        "ps_initial_min": 1, "ps_initial_max": 1,
+        "ps_hot_power": 24, "ps_hot_energy": 24,
+    },
 }
 
 
@@ -113,6 +186,58 @@ EXPECTED_OBJECTIVE = {
     "gas": {
         "appear": ["P_gas", "y_st_gas", "y_sd_gas"],
         "forbid": ["u_gas", "R_hot_gas", "R_cold_gas"],
+        "quad": [],
+    },
+    # 生物质（对方合入版）：燃料+启停成本线性；V/W 计数递推变量零成本
+    "biomass": {
+        "appear": ["P_bio", "y_st_bio", "y_sd_bio"],
+        "forbid": ["u_bio", "u_bio_init", "V_bio_count", "W_bio_count"],
+        "quad": [],
+    },
+    # 核电：燃料成本线性，u 由检修计划钉住零成本
+    "nuclear": {
+        "appear": ["P_nuc"],
+        "forbid": ["u_nuc", "P_nuc_init"],
+        "quad": [],
+    },
+    # 水电：弃水惩罚按调节期电量计，P/R 逐时变量零成本
+    "hydro": {
+        "appear": ["E_hydro_curt"],
+        "forbid": ["P_hydro", "R_hydro"],
+        "quad": [],
+    },
+    # 风光：仅弃电惩罚进目标，实发/弃电互补平衡钉住
+    "renewable": {
+        "appear": ["P_wind_curt", "P_pv_curt"],
+        "forbid": ["P_wind_act", "P_pv_act"],
+        "quad": [],
+    },
+    # 光热：发电量计量成本；储热/汽轮机启停变量零成本
+    "csp": {
+        "appear": ["P_csp"],
+        "forbid": ["E_csp_hs", "Q_csp_in", "Q_csp_out", "Q_csp_ps", "Q_csp_curt",
+                   "u_csp_ch", "u_csp_sp", "y_st_csp", "y_sd_csp"],
+        "quad": [],
+    },
+    # 一体化：弃电惩罚 + 电池充放电成本；出力/荷电状态零成本
+    "re_integrated": {
+        "appear": ["P_fr_wind_curt", "P_fr_pv_curt", "P_fr_es_c", "P_fr_es_d"],
+        "forbid": ["P_fr_out", "P_fr_wind_out", "P_fr_grid_ch", "E_fr_es",
+                   "u_fr_es_c", "u_fr_es_d"],
+        "quad": [],
+    },
+    # 电池（单独入口）/储能全家桶：目标仅固定运维常数项，全部运行变量零成本
+    "battery": {
+        "appear": [],
+        "forbid": ["P_bat_c", "P_bat_d", "E_bat", "u_bat_c", "R_bat_hot"],
+        "quad": [],
+    },
+    "storage": {
+        "appear": [],
+        "forbid": ["P_bat_c", "P_bat_d", "E_bat", "u_bat_c", "R_bat_hot",
+                   "P_ps_g", "P_ps_p", "E_ps", "u_ps_g", "u_ps_p", "R_ps_hot",
+                   "P_h2_el", "P_h2_fc", "H2_tank", "u_h2_el", "u_h2_fc", "R_h2_hot",
+                   "P_caes_c", "P_caes_d", "E_caes", "u_caes_c", "u_caes_d", "R_caes_hot"],
         "quad": [],
     },
 }
@@ -278,18 +403,22 @@ def main(models: List[str]):
 
     for name in models:
         model: Model = Model(solver=GurobiAdapter())
-        expr = BUILDS[name](model, raw["zones"][0], raw)
+        zone = raw["zones"][0]
+        if name == "battery":
+            # 单独核对电化学储能，避免其他储能设备的变量和成本混入 LP。
+            zone = {"battery": zone.get("battery", {})}
+        expr = BUILDS[name](model, zone, raw)
         model.set_objective(expr)
         m = model.solver.model # solver子类自定义的model
-        
+
         report_var_groups(model, name)
-        
+
         model.write_lp(f"output/check_{name}.lp")
         print(f"{name}: 变量 {model.num_vars}, 约束 {model.num_constrs} -> output/check_{name}.lp")
         check_constr_families(model, name, f"output/check_{name}.lp")
         check_objective(name, f"output/check_{name}.lp")
-        
+
 if __name__ == "__main__":
-    # 要核对的模块名，改这里，可多个：["coal", "gas"]
-    models = ["coal", "load", "gas"]
-    main(models)
+    # 要核对的模块名：命令行传入（可多个，如 python scripts/check_one.py coal gas），
+    # 不传时用下面的默认列表
+    main(sys.argv[1:] or ["coal", "load", "gas"])

@@ -19,9 +19,12 @@ __pycache__/
 .pytest_cache/
 output/
 results/
+checkpoints/
 tools/
 fml/
+doc/20300101_0000_8760h_20261110_024853_720/
 doc/matlab/
+checkpoints/
 TODO.md
 
 

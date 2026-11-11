@@ -16,23 +16,37 @@
   "data": { "system": "...", "zones": "..." },
   "params": {
     "horizon": 8760,
+    "mode": "annual",
     "window_size": 336,
     "step_size": 168,
     "mip_gap": 0.05,
-    "solver": "gurobi"
+    "solver": "gurobi",
+    "trunc_win": 72,
+    "trunc_step": 48,
+    "trunc_lookahead": 72,
+    "trunc_back": 24,
+    "trunc_gap": 0.015,
+    "trunc_repair": 12
   }
 }
 ```
 
-| 字段               | 必填 | 说明                                                          |
-| ------------------ | ---- | ------------------------------------------------------------- |
-| data               | 是   | 后端全量数据（psopt JSON 解析结果，结构与 examples 数据同构） |
-| params             | 否   | 整段可省，各字段也可只传部分                                  |
-| params.horizon     | 否   | 求解时域（小时），默认 8760                                   |
-| params.window_size | 否   | 滚动窗口长度，默认 336                                        |
-| params.step_size   | 否   | 滚动步长，默认 168                                            |
-| params.mip_gap     | 否   | MILP 相对容差，默认 0.05                                      |
-| params.solver      | 否   | 求解器`gurobi` / `copt`，默认 gurobi                      |
+| 字段                   | 必填 | 说明                                                                                   |
+| ---------------------- | ---- | -------------------------------------------------------------------------------------- |
+| data                   | 是   | 后端全量数据（psopt JSON 解析结果，结构与 examples 数据同构）                          |
+| params                 | 否   | 整段可省，各字段也可只传部分                                                           |
+| params.horizon         | 否   | 求解时域（小时），默认 8760                                                            |
+| params.mode            | 否   | 求解模式`annual` / `trunc`，默认 annual（trunc 仅支持 gurobi，服务端不做断点续算） |
+| params.window_size     | 否   | 滚动窗口长度，默认 336（仅 mode=annual）                                               |
+| params.step_size       | 否   | 滚动步长，默认 168（仅 mode=annual）                                                   |
+| params.mip_gap         | 否   | MILP 相对容差，默认 0.05（仅 mode=annual）                                             |
+| params.solver          | 否   | 求解器`gurobi` / `copt`，默认 gurobi                                               |
+| params.trunc_win       | 否   | trunc 每窗整数决策小时数，默认 72（仅 mode=trunc）                                     |
+| params.trunc_step      | 否   | trunc 每次确定的前段小时数，默认 48（仅 mode=trunc）                                   |
+| params.trunc_lookahead | 否   | trunc 前瞻窗口小时数，默认 72（仅 mode=trunc）                                         |
+| params.trunc_back      | 否   | trunc 回看窗口小时数，默认 24（仅 mode=trunc）                                         |
+| params.trunc_gap       | 否   | trunc 窗口子模型 MIPGap，默认 0.015（仅 mode=trunc）                                   |
+| params.trunc_repair    | 否   | trunc 切负荷局部修复半径（小时），默认 12（仅 mode=trunc）                             |
 
 响应：
 

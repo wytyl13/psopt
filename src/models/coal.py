@@ -88,6 +88,7 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
     m_coal = model.add_var("m_coal", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=1.0, vtype='C') # 检修状态m由v决定，v是二值变量，且全年只能有一个时刻为1，所以m即便是连续变量其最终也是二值形式
     v_mt_coal = model.add_var("v_mt_coal", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=1.0, vtype='B') # 检修开工标志：1=本小时开始检修（唯一真决策，全年至多一个 1）
+    MT_count = model.add_var("MT_count_coal", index_set=[(uid, k) for uid in uids for k in range(T + 1)], lb=0.0, ub=1.0, vtype='C') # 累计开工次数 MT_count[uid,k]=Σ_{τ<k} v_mt（MATLAB MT_th_count 同构，L866/L1011-1012）：连续即可，整性由二进制 v_mt 递推传递；供 m_def 差分用
 
     # 周期前初态（决策变量）：连续即可——t=0 启停逻辑等式 u[0]-u_init=y_st-y_sd 右边∈{-1,0,1} 传递整性；不进 strategy 二进制组
     u_init = model.add_var("u_init_coal", index_set=uids, lb=0.0, ub=1.0, vtype='C') # 周期前运行状态
@@ -188,7 +189,12 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
                 raise ValueError(f"煤电 {uid} 检修工期 {L}h 无法在年度内避开供暖期安排")
             allowed_set = set(allowed)
             window_mask = [1 if t in allowed_set else 0 for t in range(T)] # 窗口掩码
-        
+
+            # 约束3.0：累计开工次数递推（MATLAB L1011-1012 MT_th_count 同构）
+            model.add_constr(MT_count[uid, 0] == 0, name=f"coal_mt_cnt0_{uid}") # Math: 约束3.0a：累计初值 \quad MT\_count_{i,0}=0
+            for t in range(T):
+                model.add_constr(MT_count[uid, t + 1] - MT_count[uid, t] == v_mt_coal[uid, t], name=f"coal_mt_cnt_{uid}_{t}") # Math: 约束3.0b：累计递推 \quad MT\_count_{i,t+1}-MT\_count_{i,t}=v^{mt}_{i,t}（每行 3 个非零元）
+
         for t in range(T):
 
             # ── 3.4 构建时序约束：启停、启停互斥、计划检修、出力上下限（考虑供暖期和热备用容量）、向上向下爬坡、最小连续开机停机、冷备用容量 ──
@@ -202,10 +208,7 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
 
             if L > 0:
-                mt_sum = 0.0 # 从当前时刻 t 开始看过去 L 小时内有没有开工
-                for tau in range(max(0, t - L + 1), t + 1):
-                    mt_sum = mt_sum + v_mt_coal[uid, tau]
-                model.add_constr(m_coal[uid, t] == mt_sum, name=f"coal_m_def_{uid}_{t}") # Math: 约束3.1***：检修状态定义\quad m_{i,t}=\sum_{\tau=\max(0,t-L_i+1)}^{t} v^{mt}_{i,\tau}（t 在检修 ⇔ 过去 L 小时内开工过；开工后连续 L 个时段为 1，所有m无自由度，由v决定；）
+                model.add_constr(m_coal[uid, t] == MT_count[uid, t + 1] - MT_count[uid, max(0, t - L + 1)], name=f"coal_m_def_{uid}_{t}") # Math: 约束3.1***：检修状态定义（累计差分式，MATLAB L1022 同构）\quad m_{i,t}=MT\_count_{i,t+1}-MT\_count_{i,\max(0,t-L_i+1)}（与原滑窗和 m_{i,t}=\sum_{\tau=\max(0,t-L_i+1)}^{t} v^{mt}_{i,\tau} 数学等价：t 在检修 ⇔ 过去 L 小时内开工过；每行 ≤3 个非零元。改写动机：原稠密和式单族非零元约 4000 万，占 8760 全模型 78%，求解器内存爆，见 DECISIONS 2026-11-11）
                 model.add_constr(v_mt_coal[uid, t] <= window_mask[t], name=f"coal_mt_allow_{uid}_{t}") # Math: 约束3.2：检修开工窗口限制\quad v^{mt}_{i,t}\le mask_{i,t}（供暖机组整块避开采暖期，mask是考虑供暖期之后的全周期的检修开工状态掩码）
                 model.add_constr(u[uid, t] <= 1 - m_coal[uid, t], name=f"coal_maint_{uid}_{t}") # Math: 约束3.3：检修约束\quad u_{i,t}\le1-m_{i,t}（m 为决策变量，开工时点由模型优化）
                 if heating_unit and is_heating_t[t]:
@@ -251,10 +254,7 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
         # ── 3.6 构建年度约束：年内恰好一次约束仅在最后一次检修落在当前求解周期内的时候构建 ──
         if L > 0 and allowed[-1] < T:
-            mt_total = 0.0
-            for tau in range(T):
-                mt_total = mt_total + v_mt_coal[uid, tau]
-            model.add_constr(mt_total == 1, name=f"coal_mt_once_{uid}") # Math: 约束9***：年内恰好一次连续检修（maintenance_day>0 即今年轮到，必须修）\quad \sum_{t} v^{mt}_{i,t}=1；
+            model.add_constr(MT_count[uid, T] == 1, name=f"coal_mt_once_{uid}") # Math: 约束9***：年内恰好一次连续检修（maintenance_day>0 即今年轮到，必须修；累计式，与原 \sum_{t} v^{mt}_{i,t}=1 等价，单系数代替 8760 项求和）\quad MT\_count_{i,T}=1（触发条件不变：年度最晚可行开工点 allowed[-1] 落入本周期 T 内才强制）
         
         for t in range(T):
             if t + min_up_h <= T:

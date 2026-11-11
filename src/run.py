@@ -54,7 +54,10 @@ def _truncate(obj, full: int, n: int):
 
 def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int = 336,
                      step_size: int = 168, mip_gap: float = 0.05, solver: str = "gurobi",
-                     log_file: Optional[str] = None, mode: str = "annual") -> Dict[str, Any]:
+                     log_file: Optional[str] = None, mode: str = "annual",
+                     trunc_win: int = 72, trunc_step: int = 48, trunc_lookahead: int = 72,
+                     trunc_back: int = 24, trunc_gap: float = 0.015,
+                     trunc_repair: int = 12) -> Dict[str, Any]:
     """全流程求解：数据规范化 → 校验 → 建模 → 求解 → 电力平衡表。
 
     Args:
@@ -68,10 +71,18 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
         log_file (str): 求解日志文件路径；None 关闭日志。
         mode (str): 求解模式，默认 'annual'（每窗解全年模型的五阶段策略）；
             'trunc' 为截断窗口求解模式 B（MATLAB trunc 口径，全年 8760h 用）。
+        trunc_win (int): trunc 模式每窗整数决策小时数，默认 72（仅 mode='trunc'）。
+        trunc_step (int): trunc 模式每次确定的前段小时数，默认 48（仅 mode='trunc'）。
+        trunc_lookahead (int): trunc 模式前瞻窗口小时数，默认 72（仅 mode='trunc'）。
+        trunc_back (int): trunc 模式回看窗口小时数，默认 24（仅 mode='trunc'）。
+        trunc_gap (float): trunc 模式窗口子模型 MIPGap，默认 0.015（仅 mode='trunc'）。
+        trunc_repair (int): trunc 模式切负荷局部修复半径（小时），默认 12（仅 mode='trunc'）。
 
     Returns:
         dict: 平衡表 {"headers": 列名列表, "rows": 行数组列表}。
     """
+    if mode not in ("annual", "trunc"):
+        raise ValueError(f"未知求解模式: {mode}")
     expand_monthly_hydro(raw)
     is_heating = raw["system"]["timeseries"]["is_heating_t"]  # 年度供暖日历，不随 horizon 截
     full = raw["system"]["periods"]
@@ -104,7 +115,12 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
     elif mode == "trunc":
         if solver != "gurobi":
             raise ValueError("mode='trunc' 截断窗口求解模式暂只支持 gurobi 后端")
-        TruncWindowStrategy(model).run()
+        # resume 定死 False：服务端任务一次性求解，断点文件按 horizon 共享，
+        # 多任务读写会互相覆盖；断点续算走 CLI run_full.py
+        TruncWindowStrategy(model, window_hours=trunc_win, step_hours=trunc_step,
+                            lookahead_hours=trunc_lookahead, back_hours=trunc_back,
+                            window_gap=trunc_gap, repair_radius=trunc_repair,
+                            resume=False).run()
     else:
         raise ValueError(f"未知求解模式: {mode}")
 

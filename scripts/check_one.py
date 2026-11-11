@@ -65,6 +65,9 @@ EXPECTED_CONSTRS = {
         "coal_logic": 288, "coal_mutex": 288, "coal_maint": 288,
         # 检修优化：288=12台×24h（maintenance_day 全>0），mt_once=12 每台1条，
         # heat_run/nomaint=24=1台供暖机组（海口新厂#1）×1月窗24个供暖小时（日历已按MATLAB同步）
+        # 检修累计式（2026-11-11）：coal_mt_cnt0=12 每台1条初值，coal_mt_cnt=288 递推，
+        # coal_m_def 改差分式（每行 ≤3 非零元，替代稠密滑窗和，见 DECISIONS 同日条）
+        "coal_mt_cnt0": 12, "coal_mt_cnt": 288,
         "coal_m_def": 288, "coal_mt_allow": 288, "coal_mt_once": 0,
         "coal_heat_run": 24, "coal_heat_nomaint": 24,
         "coal_pmin": 288, "coal_pmax": 288,
@@ -172,7 +175,7 @@ EXPECTED_OBJECTIVE = {
     "coal": {
         # A′：P_coal 不再进目标（成本由 delta_coal_* 分段承载），目标无二次项（MIQP→MILP）
         "appear": ["u_coal", "y_st_coal", "y_sd_coal", "delta_coal"],
-        "forbid": ["P_coal", "R_hot_coal", "R_cold_coal", "m_coal", "v_mt_coal"],
+        "forbid": ["P_coal", "R_hot_coal", "R_cold_coal", "m_coal", "v_mt_coal", "MT_count_coal"],
         "quad": [],
     },
     # actual_load 被等式钉住，不进成本；P_shed/P_dr_cut 各一族线性成本

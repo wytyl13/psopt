@@ -160,7 +160,10 @@ def main():
     args = p.parse_args()
     t0 = time.time()
 
-    print(f"mip_gap = {args.mip_gap}")
+    if args.mode == "trunc":
+        print(f"trunc: window_gap = {args.trunc_gap} （窗口子模型 MIPGap）")
+    else:
+        print(f"mip_gap = {args.mip_gap}")
     os.makedirs("output", exist_ok=True)
     log_path = f"output/solve_{args.horizon}_{args.solver}_{datetime.datetime.now():%Y%m%d_%H%M%S}.log"
     # 日志参数经 adapter 在 env 级设置（start 前无终端回显）；终端不打求解器日志

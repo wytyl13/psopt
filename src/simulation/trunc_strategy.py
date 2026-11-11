@@ -273,13 +273,15 @@ class TruncWindowStrategy:
 
         resumed, x, next_first, stats, lower, lp_work = False, None, 0, [], None, 0.0
         if self.resume and ckpt.exists():
-            cp = np.load(ckpt)
-            if str(cp["sig"]) == signature:
-                x, next_first = cp["x"], int(cp["next_first"])
-                stats = [list(r) for r in cp["stats"]]
-                lower, lp_work = float(cp["lower_bound"]), float(cp["lp_work"])
-                resumed = True
-                print(f"[trunc] 断点匹配，从第 {next_first}h 继续；已有 {len(stats)} 个窗口。")
+            # npz 读完全关句柄：NpzFile 不关闭会锁住断点文件，导致
+            # save_ckpt 覆盖同一文件时 Windows 报 WinError 5
+            with np.load(ckpt) as cp:
+                if str(cp["sig"]) == signature:
+                    x, next_first = cp["x"], int(cp["next_first"])
+                    stats = [list(r) for r in cp["stats"]]
+                    lower, lp_work = float(cp["lower_bound"]), float(cp["lp_work"])
+                    resumed = True
+                    print(f"[trunc] 断点匹配，从第 {next_first}h 继续；已有 {len(stats)} 个窗口。")
 
         # ── 阶段 1：全周期松弛 LP 出下界与起始解（L1722-1736）──
         if not resumed:

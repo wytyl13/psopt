@@ -15,15 +15,16 @@ from ..data.reserve import group_reserve_zones, reserve_demands
 
 logger = logging.getLogger(__name__)
 
-# 电力平衡表列序（对齐 doc/电力平衡表.xlsx 模板；相对模板：删「一体化抽」加「光热」，
-# 三个列名带括号备注与模板的差异口径，定案见 DECISIONS 2026-11-07）
+# 电力平衡表列序（33 列，2026-11-12 版：热备用改余额始口径、储能拆三列、表尾加弃风/弃光/弃水、
+# 一体化改名新能源友好电站，冻结约定变更见 DECISIONS 同日条；更早 28 列模板口径见 DECISIONS 2026-11-07/11-12）
 BALANCE_HEADERS = [
     "日期", "核电", "煤电最小技术出力", "生物质最小技术出力", "气电最小技术出力",
     "水电强迫", "煤电可调", "生物质可调", "气电可调", "启停调峰气电",
-    "一体化（风光储，无抽水）", "水电可调", "风电", "光伏", "光热",
-    "电力不足", "抽水蓄能", "新型储能（电池+氢+压空）", "发电曲线", "修正后负荷曲线",
-    "需求响应", "送电曲线", "本地负荷", "水火备用（含电池抽蓄）", "旋转备用",
-    "旋备缺口", "停备缺口", "电力盈亏",
+    "新能源友好电站", "水电可调", "风电", "光伏", "光热",
+    "电力不足", "抽水蓄能", "电化学储能", "氢储能", "压缩空气储能",
+    "发电曲线", "修正后负荷曲线", "需求响应", "送电曲线", "本地负荷",
+    "热备用", "旋转备用", "旋备缺口", "停备缺口", "电力盈亏",
+    "弃风", "弃光", "弃水",
 ]
 
 
@@ -69,8 +70,10 @@ class Reporter:
                     p_min = unit["p_nom_wan_kw"] * (h * st["p_min_ratio_heating"]
                                                     + (1 - h) * st["p_min_ratio_nonheating"])
                     u = g("u_coal").get((uid, t), 0.0)
-                    col["煤电最小技术出力"][t] += p_min * u
-                    col["煤电可调"][t] += g("P_coal").get((uid, t), 0.0) - p_min * u
+                    # min(P, Pmin·u) 截断防数值毛刺（MATLAB 口径，2026-11-12 改，原直取 Pmin·u）
+                    p_min_eff = min(g("P_coal").get((uid, t), 0.0), p_min * u)
+                    col["煤电最小技术出力"][t] += p_min_eff
+                    col["煤电可调"][t] += g("P_coal").get((uid, t), 0.0) - p_min_eff
 
                 for unit in zone.get("biomass", {}).get("units", []):
                     uid, st = unit["uid"], unit["static"]
@@ -111,7 +114,7 @@ class Reporter:
                     col["光热"][t] += g("P_csp").get((unit["uid"], t), 0.0)
 
                 for st_ in zone.get("re_integrated", {}).get("stations", []):
-                    col["一体化（风光储，无抽水）"][t] += g("P_fr_out").get((st_["uid"], t), 0.0)
+                    col["新能源友好电站"][t] += g("P_fr_out").get((st_["uid"], t), 0.0)
 
                 for unit in zone.get("pumped_hydro", {}).get("units", []):
                     uid = unit["uid"]
@@ -119,14 +122,14 @@ class Reporter:
                                            - g("P_ps_p").get((uid, t), 0.0))
 
                 for uid in [u["uid"] for u in zone.get("battery", {}).get("units", [])]:
-                    col["新型储能（电池+氢+压空）"][t] += (g("P_bat_d").get((uid, t), 0.0)
-                                                           - g("P_bat_c").get((uid, t), 0.0))
+                    col["电化学储能"][t] += (g("P_bat_d").get((uid, t), 0.0)
+                                             - g("P_bat_c").get((uid, t), 0.0))
                 for uid in [u["uid"] for u in zone.get("hydrogen", {}).get("units", [])]:
-                    col["新型储能（电池+氢+压空）"][t] += (g("P_h2_fc").get((uid, t), 0.0)
-                                                           - g("P_h2_el").get((uid, t), 0.0))
+                    col["氢储能"][t] += (g("P_h2_fc").get((uid, t), 0.0)
+                                         - g("P_h2_el").get((uid, t), 0.0))
                 for uid in [u["uid"] for u in zone.get("caes", {}).get("units", [])]:
-                    col["新型储能（电池+氢+压空）"][t] += (g("P_caes_d").get((uid, t), 0.0)
-                                                           - g("P_caes_c").get((uid, t), 0.0))
+                    col["压缩空气储能"][t] += (g("P_caes_d").get((uid, t), 0.0)
+                                                - g("P_caes_c").get((uid, t), 0.0))
 
                 zone_id = zone["zone_id"]
                 col["电力不足"][t] -= g("P_shed").get((zone_id, t), 0.0)  # 缺口记负（模板/MATLAB 口径，2026-11-12 改），电力盈亏随之
@@ -147,12 +150,12 @@ class Reporter:
                 f = f_inter.get((ch["name"], t), 0.0)
                 col["送电曲线"][t] += f if ch.get("from_zone") in zone_ids else -f
 
-        # 4. 备用三列（水火备用含电池/抽蓄/氢/压空热备用，同 system.py HOT_RESERVE_SOURCES 口径）
+        # 4. 备用三列（热备用此处先累加七源供给合计，派生步换算余额始口径，同 system.py HOT_RESERVE_SOURCES）
         for t in range(T):
-            for var, dst in (("R_hot_coal", "水火备用（含电池抽蓄）"), ("R_hot_gas", "水火备用（含电池抽蓄）"),
-                             ("R_hydro", "水火备用（含电池抽蓄）"), ("R_bat_hot", "水火备用（含电池抽蓄）"),
-                             ("R_ps_hot", "水火备用（含电池抽蓄）"), ("R_h2_hot", "水火备用（含电池抽蓄）"),
-                             ("R_caes_hot", "水火备用（含电池抽蓄）"), ("R_cold_coal", "停备可用"),
+            for var, dst in (("R_hot_coal", "热备用"), ("R_hot_gas", "热备用"),
+                             ("R_hydro", "热备用"), ("R_bat_hot", "热备用"),
+                             ("R_ps_hot", "热备用"), ("R_h2_hot", "热备用"),
+                             ("R_caes_hot", "热备用"), ("R_cold_coal", "停备可用"),
                              ("R_cold_gas", "停备可用")):
                 col[dst][t] += sum(v for key, v in g(var).items() if key[1] == t)
 
@@ -163,28 +166,76 @@ class Reporter:
                 col["旋转备用"][t] += hot_required
                 col["停备需求"][t] += cold_required
 
-        # 5. 派生四列 + 日期，按列序组装
+        # 4.5 弃电三列：弃风/弃光含友好站站内弃电；弃水按调节周期电量均摊到逐时功率
+        #（E_hydro_curt/（周期小时数×dt），MATLAB plot L609-616 同式，仅库容式机组有该变量组）
+        for t in range(T):
+            col["弃风"][t] = (sum(v for key, v in g("P_wind_curt").items() if key[1] == t)
+                              + sum(v for key, v in g("P_fr_wind_curt").items() if key[1] == t))
+            col["弃光"][t] = (sum(v for key, v in g("P_pv_curt").items() if key[1] == t)
+                              + sum(v for key, v in g("P_fr_pv_curt").items() if key[1] == t))
+        for zone in self.data.get("zones", []):
+            for unit in zone.get("hydro", {}).get("units", []):
+                e_curt = g(f"E_hydro_curt_{unit['uid']}")
+                if not e_curt:
+                    continue
+                for s, hours in enumerate(self._hydro_periods(unit["static"]["regulation_period"])):
+                    e = e_curt.get((unit["uid"], s))
+                    if not e:
+                        continue
+                    share = e / (len(hours) * self.dt)
+                    for ht in hours:
+                        col["弃水"][ht] += share
+
+        # 5. 派生列 + 日期，按列序组装
         rows = []
         t0 = datetime.datetime(year, 1, 1)
         for t in range(T):
             gen = (col["核电"][t] + col["煤电最小技术出力"][t] + col["煤电可调"][t]
                    + col["生物质最小技术出力"][t] + col["生物质可调"][t]
                    + col["气电最小技术出力"][t] + col["气电可调"][t] + col["启停调峰气电"][t]
-                   + col["一体化（风光储，无抽水）"][t] + col["水电强迫"][t] + col["水电可调"][t]
+                   + col["新能源友好电站"][t] + col["水电强迫"][t] + col["水电可调"][t]
                    + col["风电"][t] + col["光伏"][t] + col["光热"][t])
+            # 热备用换算余额始口径：max(供给合计−需求, 0)（MATLAB ReserveHotMargin，2026-11-12 改）
+            hot_supply = col["热备用"][t]
+            col["热备用"][t] = max(hot_supply - col["旋转备用"][t], 0.0)
             row = dict.fromkeys(BALANCE_HEADERS)
             d = t0 + datetime.timedelta(hours=t * self.dt)
             row["日期"] = f"{d.month}/{d.day} {d.hour}"
             for name, vals in col.items():
                 row[name] = vals[t]
             row["发电曲线"] = gen
-            row["旋备缺口"] = col["水火备用（含电池抽蓄）"][t] - col["旋转备用"][t]
+            row["旋备缺口"] = hot_supply - col["旋转备用"][t]
             row["停备缺口"] = col["停备可用"][t] - col["停备需求"][t]
             row["电力盈亏"] = col["电力不足"][t] + row["旋备缺口"] + row["停备缺口"]
             rows.append(row)
 
         return {"headers": list(BALANCE_HEADERS),
                 "rows": [[r[h] for h in BALANCE_HEADERS] for r in rows]}
+
+    def _hydro_periods(self, period_type: str) -> list:
+        """水电调节周期切分（与 models/hydro.py get_periods 同式，供弃水按周期均摊）。
+
+        Args:
+            period_type (str): 调节周期类型 day/week/month/season。
+
+        Returns:
+            list: 每周期含的时段下标列表。
+        """
+        periods, cur = {}, datetime.datetime(self.data["system"]["year"], 1, 1)
+        for t in range(self.T):
+            if period_type == "day":
+                key = cur.date()
+            elif period_type == "week":
+                key = cur.date() - datetime.timedelta(days=(cur.weekday() + 1) % 7)
+            elif period_type == "month":
+                key = cur.year, cur.month
+            elif period_type == "season":
+                key = cur.year + (cur.month == 12), (cur.month % 12) // 3
+            else:
+                raise ValueError(f"未知的水电调节周期: {period_type}")
+            periods.setdefault(key, []).append(t)
+            cur += datetime.timedelta(hours=self.dt)
+        return list(periods.values())
     
 
     def export_balance_table(self, output_path: str):

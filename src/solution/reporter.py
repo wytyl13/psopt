@@ -82,7 +82,7 @@ class Reporter:
 
                 for unit in zone.get("gas", {}).get("units", []):
                     uid, st = unit["uid"], unit["static"]
-                    if st.get("mode") == "启停调峰":
+                    if not st.get("heating_unit"):  # 非供暖机组归启停调峰列（MATLAB isHeatingUnit_gas 口径，2026-11-12 改，原 mode 判据与洋浦 heat_run 强制开机矛盾）
                         col["启停调峰气电"][t] += g("P_gas").get((uid, t), 0.0)
                         continue
                     p_min = unit["p_nom_wan_kw"] * (h * st["p_min_ratio_heating"]
@@ -96,10 +96,12 @@ class Reporter:
 
                 for unit in zone.get("hydro", {}).get("units", []):
                     uid = unit["uid"]
-                    forced = (unit["timeseries"]["forced_output_wan_kw_t"][t]
-                              if unit["type"] == "ror" else 0.0)
+                    # 全机型计强迫出力并 min(P, forced) 截断（MATLAB hydForced 口径，2026-11-12 改：
+                    # 原仅 ror 型而数据 0 台 ror → 恒 0，小水电/牛路岭 forced 混进可调列）
+                    p_hyd = g("P_hydro").get((uid, t), 0.0)
+                    forced = min(p_hyd, unit["timeseries"]["forced_output_wan_kw_t"][t])
                     col["水电强迫"][t] += forced
-                    col["水电可调"][t] += g("P_hydro").get((uid, t), 0.0) - forced
+                    col["水电可调"][t] += p_hyd - forced
 
                 for seg, var in (("wind", "P_wind_act"), ("pv", "P_pv_act")):
                     for farm in zone.get(seg, {}).get("farms", []):
@@ -127,7 +129,7 @@ class Reporter:
                                                            - g("P_caes_c").get((uid, t), 0.0))
 
                 zone_id = zone["zone_id"]
-                col["电力不足"][t] += g("P_shed").get((zone_id, t), 0.0)
+                col["电力不足"][t] -= g("P_shed").get((zone_id, t), 0.0)  # 缺口记负（模板/MATLAB 口径，2026-11-12 改），电力盈亏随之
                 col["修正后负荷曲线"][t] += g("actual_load").get((zone_id, t), 0.0)
                 col["本地负荷"][t] += zone["load"]["timeseries"]["p_load_wan_kw_t"][t]
 

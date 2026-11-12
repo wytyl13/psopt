@@ -13,6 +13,7 @@ class SystemStatic(TypedDict):
     co2_emission_cap_t: Optional[float]             # 碳排放总量约束（吨）
     re_utilization_target: Optional[float]          # 新能源利用率目标（如 0.95）
     inter_export_penalty_wan_yuan_per_wan_kwh: Optional[float]  # 省间互济净送出惩罚单价（channels 非空时必填，2026-11-11 同步方案 #7a）
+    discount_rate: Optional[float]                  # 折现率（仅 LCOE 统计用，2026-11-12 输入对齐）
 
 class SystemTimeseries(TypedDict):
     is_heating_t: List[int]                         # 供暖期标记（0/1），海南全0
@@ -48,6 +49,8 @@ class HydroUnitStatic(TypedDict):
     regulation_period: Optional[str]                # 调节周期：season / month / week（仅 res）
     curtail_water_penalty_wan_yuan_per_wan_kwh: Optional[float] # 弃水惩罚（仅 res）
     can_provide_hot_reserve: Optional[bool]         # 是否可提供热备用
+    inv_cost_wan_yuan_per_wan_kw: Optional[float]   # 单位投资（万元/万千瓦，LCOE 用；Excel INV_COST÷1e4，2026-11-12 输入对齐）
+    lifetime_years: Optional[float]                 # 寿命（年，LCOE 用；Excel LIFETIME，2026-11-12 输入对齐）
 
 class HydroUnitTimeseries(TypedDict):
     forced_output_wan_kw_t: List[float]             # 强迫出力（8760）
@@ -87,6 +90,8 @@ class CoalUnitStatic(TypedDict):
     p_min_ratio_nonheating: Optional[float]
     p_max_derate_ratio_heating: Optional[float]
     p_max_derate_ratio_nonheating: Optional[float]
+    inv_cost_wan_yuan_per_wan_kw: Optional[float]   # 单位投资（万元/万千瓦，LCOE 用；Excel INV_COST÷1e4，2026-11-12 输入对齐）
+    lifetime_years: Optional[float]                 # 寿命（年，LCOE 用；Excel LIFETIME，2026-11-12 输入对齐）
 
 class CoalUnitTimeseries(TypedDict):
     maintenance_t: List[int]
@@ -115,6 +120,8 @@ class GasUnitStatic(TypedDict):
     p_min_ratio_nonheating: Optional[float]
     p_max_derate_ratio_heating: Optional[float]
     p_max_derate_ratio_nonheating: Optional[float]
+    inv_cost_wan_yuan_per_wan_kw: Optional[float]   # 单位投资（万元/万千瓦，LCOE 用；Excel INV_COST÷1e4，2026-11-12 输入对齐）
+    lifetime_years: Optional[float]                 # 寿命（年，LCOE 用；Excel LIFETIME，2026-11-12 输入对齐）
 
 class GasUnit(TypedDict):
     uid: str
@@ -130,6 +137,8 @@ class BiomassUnitStatic(TypedDict):
     fuel_cost_wan_yuan_per_wan_kwh: Optional[float]
     fom_wan_yuan_per_wan_kw_year: Optional[float]
     annual_energy_max_yi_kwh: Optional[float]
+    inv_cost_wan_yuan_per_wan_kw: Optional[float]   # 单位投资（万元/万千瓦，LCOE 用；Excel INV_COST÷1e4，2026-11-12 输入对齐）
+    lifetime_years: Optional[float]                 # 寿命（年，LCOE 用；Excel LIFETIME，2026-11-12 输入对齐）
 
 class BiomassUnit(TypedDict):
     uid: str
@@ -145,6 +154,8 @@ class NuclearUnitStatic(TypedDict):
     ramp_down_wan_kw_per_h: Optional[float]
     fuel_cost_wan_yuan_per_wan_kwh: Optional[float]
     fom_wan_yuan_per_wan_kw_year: Optional[float]
+    inv_cost_wan_yuan_per_wan_kw: Optional[float]   # 单位投资（万元/万千瓦，LCOE 用；Excel INV_COST÷1e4，2026-11-12 输入对齐）
+    lifetime_years: Optional[float]                 # 寿命（年，LCOE 用；Excel LIFETIME，2026-11-12 输入对齐）
 
 class NuclearUnit(TypedDict):
     uid: str
@@ -157,6 +168,8 @@ class NuclearUnit(TypedDict):
 class RenewableFarmStatic(TypedDict):
     om_wan_yuan_per_wan_kw_year: Optional[float]
     curtail_penalty_wan_yuan_per_wan_kwh: Optional[float]
+    inv_cost_wan_yuan_per_wan_kw: Optional[float]   # 单位投资（万元/万千瓦，LCOE 用；Excel INV_COST÷1e4，2026-11-12 输入对齐）
+    lifetime_years: Optional[float]                 # 寿命（年，LCOE 用；Excel LIFETIME，2026-11-12 输入对齐）
 
 class RenewableFarmTimeseries(TypedDict):
     available_pu_t: List[float]                     # 标幺可用出力（0~1）
@@ -190,6 +203,8 @@ class CspUnitStatic(TypedDict):
     fom_wan_yuan_per_wan_kw_year: Optional[float]
     vom_wan_yuan_per_wan_kwh: Optional[float]
     curtail_heat_penalty_wan_yuan_per_wan_kwh: Optional[float]
+    inv_cost_wan_yuan_per_wan_kw: Optional[float]   # 单位投资（万元/万千瓦，LCOE 用；Excel INV_COST÷1e4，2026-11-12 输入对齐）
+    lifetime_years: Optional[float]                 # 寿命（年，LCOE 用；Excel LIFETIME，2026-11-12 输入对齐）
 
 class CspUnitTimeseries(TypedDict):
     dni_w_per_m2_t: List[float]
@@ -219,19 +234,17 @@ class HydrogenUnitStatic(TypedDict):
     electrolyzer_power_wan_kw: Optional[float]
     electrolyzer_p_min_ratio: Optional[float]
     electrolyzer_efficiency_kg_per_wan_kwh: Optional[float]
-    electrolyzer_life_wan_kwh: Optional[float]
-    electrolyzer_replacement_cost_wan_yuan: Optional[float]
     tank_capacity_kg: Optional[float]
     tank_sot_min: Optional[float]
     tank_sot_max: Optional[float]
     tank_self_discharge_per_h: Optional[float]
     fuelcell_power_wan_kw: Optional[float]
     fuelcell_efficiency_kwh_per_kg: Optional[float]
-    fuelcell_life_wan_kwh: Optional[float]
-    fuelcell_replacement_cost_wan_yuan: Optional[float]
     fom_electrolyzer_wan_yuan_per_wan_kw_year: Optional[float]
     fom_tank_wan_yuan_per_kg_year: Optional[float]
     fom_fuelcell_wan_yuan_per_wan_kw_year: Optional[float]
+    inv_cost_wan_yuan_per_wan_kw: Optional[float]   # 单位投资（万元/万千瓦，LCOE 用；Excel INV_COST÷1e4，2026-11-12 输入对齐）
+    lifetime_years: Optional[float]                 # 寿命（年，LCOE 用；Excel LIFETIME，2026-11-12 输入对齐）
 
 class HydrogenUnit(TypedDict):
     uid: str
@@ -251,6 +264,8 @@ class CaesUnitStatic(TypedDict):
     vom_discharge_wan_yuan_per_wan_kwh: Optional[float]
     fuel_consumption_per_wan_kwh: Optional[float]
     fuel_price_wan_yuan_per_unit: Optional[float]
+    inv_cost_wan_yuan_per_wan_kw: Optional[float]   # 单位投资（万元/万千瓦，LCOE 用；Excel INV_COST÷1e4，2026-11-12 输入对齐）
+    lifetime_years: Optional[float]                 # 寿命（年，LCOE 用；Excel LIFETIME，2026-11-12 输入对齐）
 
 class CaesUnit(TypedDict):
     uid: str
@@ -276,6 +291,7 @@ class BatteryUnitStatic(TypedDict):
     reserve_duration_h: Optional[float]
     om_power_wan_yuan_per_wan_kw_year: Optional[float]
     om_energy_wan_yuan_per_wan_kwh_year: Optional[float]
+    lifetime_years: Optional[float]                 # 日历寿命（年，LCOE 用；Excel LIFETIME，2026-11-12 输入对齐；投资见 capex_power/energy 两键）
 
 class BatteryUnit(TypedDict):
     uid: str
@@ -294,6 +310,8 @@ class PumpedHydroUnitStatic(TypedDict):
     fom_wan_yuan_per_wan_kw_year: Optional[float]
     pump_mode: Optional[str]                        # "fixed_speed" 或 "variable_speed"
     pump_p_min_ratio: Optional[float]
+    inv_cost_wan_yuan_per_wan_kw: Optional[float]   # 单位投资（万元/万千瓦，LCOE 用；Excel INV_COST÷1e4，2026-11-12 输入对齐）
+    lifetime_years: Optional[float]                 # 寿命（年，LCOE 用；Excel LIFETIME，2026-11-12 输入对齐）
 
 class PumpedHydroUnit(TypedDict):
     uid: str

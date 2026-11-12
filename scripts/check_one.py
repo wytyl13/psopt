@@ -151,7 +151,8 @@ EXPECTED_CONSTRS = {
         "bat_soc_min": 25, "bat_soc_max": 25, "bat_soc_bal": 24, "bat_soc_final": 1,
         "bat_hot_power": 24, "bat_hot_energy": 24,
     },
-    # 储能全家桶 876 = 电池 171 + 压空 195 + 氢 267 + 抽蓄 243；
+    # 储能全家桶 1530 = 电池 171 + 压空 195 + 氢 267 + 抽蓄 897；
+    # 抽蓄 2026-11-12 拆 3 台（琼中1/2/3）：单机族 ×3 台，多机分区新增 zone 方向族（168）；
     # h2_bal 前缀含 bal_final 行（25=24 逐时 + 1 末时）；四设备均含初值边界与热备用电量校验
     "storage": {
         "bat_ch_max": 24, "bat_dis_max": 24,
@@ -166,11 +167,12 @@ EXPECTED_CONSTRS = {
         "h2_sot_min": 24, "h2_sot_max": 24, "h2_bal": 25,
         "h2_initial_min": 1, "h2_initial_max": 1,
         "h2_hot_power": 24, "h2_hot_inventory": 24,
-        "ps_mutex": 24, "ps_gen_maint": 24, "ps_pump_maint": 24,
-        "ps_pump_min": 24, "ps_pump_max": 24,
-        "ps_soc_bal": 24, "ps_soc_min": 24, "ps_soc_max": 24, "ps_soc_final": 1,
-        "ps_initial_min": 1, "ps_initial_max": 1,
-        "ps_hot_power": 24, "ps_hot_energy": 24,
+        "ps_mutex": 72, "ps_gen_maint": 72, "ps_pump_maint": 72,
+        "ps_pump_min": 72, "ps_pump_max": 72,
+        "ps_soc_bal": 72, "ps_soc_min": 72, "ps_soc_max": 72, "ps_soc_final": 3,
+        "ps_initial_min": 3, "ps_initial_max": 3,
+        "ps_hot_power": 72, "ps_hot_energy": 72,
+        "ps_zone_mutex": 24, "ps_zone_gen": 72, "ps_zone_pump": 72,
     },
 }
 

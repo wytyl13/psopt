@@ -12,8 +12,11 @@
   09_水电运行（含最大可提供热备用）、10_失负荷、13_需求响应实际作用、14_备用运行
   （含最大可提供备用红线）、15_氢储能、16_压缩空气储能、17_检修安排（五类）、
   17_煤电完整检修安排（甘特）、18_光热电站、19_新能源友好电站
-- 01_成本构成、11_度电成本、12_分设备电价未实现——逐台费用与投资/折现率
-  既不在解 CSV 也不在 JSON 中，离线重算需复制各模块成本公式
+- 01_成本构成、11_度电成本、12_分设备电价（2026-11-12 实现）：四段费用（年化投资/
+  固定运维/燃料及变动/排放）逐台重算，公式同各模块目标函数成本段按解值代入（煤电
+  燃料按模型折线 δ 取解值，同 MATLAB value(F_th) 口径）；年化投资 = 单位投资×容量×
+  CRF×T/8760（CRF=r/(1-(1+r)^-n)，r=0 取 1/n；synergy_hainan_30_quick.m L1605-1610、
+  L2126-2132），inv_cost/lifetime_years/discount_rate 三键 2026-11-12 入 JSON，不进调度目标
 - 输入概览图对应 doc/matlab/plot_input_overview.m：输入01_设备装机与分区、
   输入02_储能与友好电站配置、输入03_负荷与风光资源
 
@@ -181,6 +184,18 @@ _DEVICE_COLORS = [(0.36, 0.40, 0.46), (0.75, 0.49, 0.32), (0.50, 0.62, 0.32),
                   (0.12, 0.48, 0.39), (0.95, 0.73, 0.25), (0.89, 0.45, 0.23),
                   (0.76, 0.38, 0.55), (0.27, 0.42, 0.70), (0.38, 0.69, 0.70),
                   (0.62, 0.32, 0.65), (0.55, 0.62, 0.25)]
+# 度电成本四段配色：年化投资/固定运维/燃料及变动/排放（同 MATLAB lcoeColors）
+_LCOE_COLORS = [(0.16, 0.43, 0.65), (0.30, 0.65, 0.52), (0.89, 0.55, 0.25),
+                (0.55, 0.57, 0.61)]
+# 成本构成六联面板配色（同 MATLAB costPanelColors）
+_COST_PANEL_COLORS = [(0.16, 0.43, 0.65), (0.75, 0.49, 0.32), (0.25, 0.60, 0.50),
+                      (0.56, 0.45, 0.67), (0.30, 0.57, 0.73), (0.68, 0.47, 0.48)]
+# 成本核算的 14 类设备（行序同 MATLAB UnitLCOESummary / _device_stats_rows），末四类为储能
+_COST_TYPES = ["煤电", "气电", "生物质", "核电", "常规水电", "陆上风电", "海上风电",
+               "普通光伏", "光热", "新能源友好站", "抽水蓄能", "独立电化学储能",
+               "氢储能", "压缩空气储能"]
+_COST_STORAGE_MASK = [t in ("抽水蓄能", "独立电化学储能", "氢储能", "压缩空气储能")
+                      for t in _COST_TYPES]
 
 
 class ResultsPlotter:
@@ -1300,6 +1315,411 @@ class ResultsPlotter:
 
     # ── 总入口 ──
 
+    # ── 01 成本构成 / 11 度电成本 / 12 分设备电价 ──
+    # 口径同 plot_hainan_results.m「八、成本构成分析」L173-201 与「十一点一、投资与度电
+    # 成本分析」L679-857：分电源度电成本 =（年化投资+固定运维+燃料及变动+排放）/本周期
+    # 发电量；系统度电成本 = 电源侧全部成本（含 DR、省间互济）/本省实际供电量（响应后
+    # 负荷−失负荷）；弃电/失负荷/备用不足是模型惩罚，主口径不计、另给含惩罚对照。
+    # 投资按 T/8760 折算，短周期结果受季节代表性影响（MATLAB 同注）。
+
+    def _cost_period_ratio(self) -> float:
+        """固定运维/年化投资的周期折算比例 T·Δt/H_ref（各模块 fixed_cost_ratio 口径）。"""
+        ref = self.data["system"]["static"].get("fixed_cost_reference_hours", 8760)
+        return self.T * self.dt / ref
+
+    def _cost_rows(self) -> List[Dict[str, Any]]:
+        """逐台重算四段费用（万元）与本周期发电量，行序同 _COST_TYPES 十四类。
+
+        Returns:
+            List[Dict[str, Any]]: 每台一行，键 type/name/cap/energy/inv/fom/var/emis。
+        """
+        T, dt = self.T, self.dt
+        ratio = self._cost_period_ratio()
+        r_disc = self.data["system"]["static"]["discount_rate"]
+
+        def crf(lifetime: float) -> float:
+            # CRF=r/(1-(1+r)^-n)，r=0 取 1/n（synergy_hainan_30_quick.m L2126-2132）
+            return 1.0 / lifetime if r_disc == 0 else r_disc / (1.0 - (1.0 + r_disc) ** (-lifetime))
+
+        def ann(st: dict, cap: float) -> float:
+            return st["inv_cost_wan_yuan_per_wan_kw"] * cap * crf(st["lifetime_years"]) * T * dt / 8760
+
+        rows: List[Dict[str, Any]] = []
+
+        def add(type_: str, name: str, cap: float, energy: float,
+                inv: float, fom: float, var: float, emis: float) -> None:
+            rows.append({"type": type_, "name": name, "cap": cap, "energy": energy,
+                         "inv": inv, "fom": fom, "var": var, "emis": emis})
+
+        # 煤电：燃料=折线煤耗×标煤价（B=(node0·u+Σs_k·δ_k)×1e4，δ/u 取解值，同 coal.py
+        # 成本2），启停取解的 y_st/y_sd，排放=煤耗×四项因子与单价（coal.py 成本4 同式）
+        for unit in self._units("coal"):
+            uid, st, p_nom = unit["uid"], unit["static"], unit["p_nom_wan_kw"]
+            p_lo = p_nom * min(st["p_min_ratio_heating"], st["p_min_ratio_nonheating"])
+            p_hi = p_nom * (1 - min(st["p_max_derate_ratio_heating"],
+                                    st["p_max_derate_ratio_nonheating"]))
+            dp = (p_hi - p_lo) / 5.0
+            node_b = [st["fuel_a"] * p * p + st["fuel_b"] * p + st["fuel_c"]
+                      for p in (p_lo + dp * k for k in range(6))]
+            slopes = [(node_b[k + 1] - node_b[k]) / dp for k in range(5)]
+            delta = self._g(f"delta_coal_{uid}")
+            coal_rate = node_b[0] * self._row("u_coal", uid)  # 吨标煤/h
+            for k in range(5):
+                coal_rate = coal_rate + slopes[k] * np.array(
+                    [delta.get((uid, k, t), 0.0) for t in range(T)])
+            coal_rate = coal_rate * 1e4
+            env_rate = (st["co2_factor_t_per_t_coal"] * st["co2_price_yuan_per_t"]
+                        + st["so2_factor_kg_per_t_coal"] * st["so2_price_yuan_per_kg"]
+                        + st["nox_factor_kg_per_t_coal"] * st["nox_price_yuan_per_kg"]
+                        + st["dust_factor_kg_per_t_coal"] * st["dust_price_yuan_per_kg"])
+            energy = self._row("P_coal", uid).sum() * dt
+            add("煤电", uid, p_nom, energy, ann(st, p_nom),
+                st["fom_wan_yuan_per_wan_kw_year"] * p_nom * T / 8760,
+                coal_rate.sum() * st["fuel_price_delivered_wan_yuan_t"]
+                + st["startup_cost_wan_yuan"] * self._row("y_st_coal", uid).sum()
+                + st["shutdown_cost_wan_yuan"] * self._row("y_sd_coal", uid).sum(),
+                coal_rate.sum() * env_rate / 1e4)
+
+        # 气电：燃料=P×q×气价、碳=P×γ_power×碳价/1e4（gas.py 成本(1)/(4) 代数等价式）
+        for unit in self._units("gas"):
+            uid, st, p_nom = unit["uid"], unit["static"], unit["p_nom_wan_kw"]
+            p = self._row("P_gas", uid)
+            add("气电", uid, p_nom, p.sum() * dt, ann(st, p_nom),
+                st["fom_wan_yuan_per_wan_kw_year"] * p_nom * T / 8760,
+                p.sum() * st["fuel_cost_wan_yuan_per_wan_kwh"]
+                * st["fuel_price_delivered_wan_yuan_per_nm3"]
+                + st["startup_cost_wan_yuan"] * self._row("y_st_gas", uid).sum()
+                + st["shutdown_cost_wan_yuan"] * self._row("y_sd_gas", uid).sum(),
+                p.sum() * st["co2_factor_t_per_wan_kwh"] * st["co2_price_yuan_per_t"] / 1e4)
+
+        # 生物质：燃料线性+启停取 y_st_bio/y_sd_bio（biomass.py 成本段同式）
+        for unit in self._units("biomass"):
+            uid, st, p_nom = unit["uid"], unit["static"], unit["p_nom_wan_kw"]
+            energy = self._row("P_bio", uid).sum() * dt
+            add("生物质", uid, p_nom, energy, ann(st, p_nom),
+                st["fom_wan_yuan_per_wan_kw_year"] * p_nom * ratio,
+                st["fuel_cost_wan_yuan_per_wan_kwh"] * energy
+                + st["startup_cost_wan_yuan"] * self._row("y_st_bio", uid).sum()
+                + st["shutdown_cost_wan_yuan"] * self._row("y_sd_bio", uid).sum(), 0.0)
+
+        # 核电：燃料线性（nuclear.py 成本段同式）
+        for unit in self._units("nuclear"):
+            uid, st, p_nom = unit["uid"], unit["static"], unit["p_nom_wan_kw"]
+            energy = self._row("P_nuc", uid).sum() * dt
+            add("核电", uid, p_nom, energy, ann(st, p_nom),
+                st["fom_wan_yuan_per_wan_kw_year"] * p_nom * T / 8760,
+                st["fuel_cost_wan_yuan_per_wan_kwh"] * energy, 0.0)
+
+        # 常规水电：仅固定运维（弃水惩罚属系统弃电项，不进设备费用）
+        for unit in self._units("hydro"):
+            uid, st, p_nom = unit["uid"], unit["static"], unit["p_nom_wan_kw"]
+            add("常规水电", uid, p_nom, self._row("P_hydro", uid).sum() * dt,
+                ann(st, p_nom), st["fom_wan_yuan_per_wan_kw_year"] * p_nom * T / 8760,
+                0.0, 0.0)
+
+        # 风电按陆/海拆类、光伏；仅固定运维（弃电惩罚属系统弃电项）
+        for kind, type_ in (("on", "陆上风电"), ("off", "海上风电"), (None, "普通光伏")):
+            res = "wind" if kind else "pv"
+            for farm in self._farms(res):
+                if kind and ("海风" in farm["uid"]) != (kind == "off"):
+                    continue
+                st, p_nom = farm["static"], farm["p_nom_wan_kw"]
+                add(type_, farm["uid"], p_nom, self._row(f"P_{res}_act", farm["uid"]).sum() * dt,
+                    ann(st, p_nom), st["om_wan_yuan_per_wan_kw_year"] * p_nom * ratio, 0.0, 0.0)
+
+        # 光热：固定运维+变动运维（csp.py 成本段同式；弃热不定价不进目标）
+        for unit in self._units("csp"):
+            uid, st, p_nom = unit["uid"], unit["static"], unit["p_nom_wan_kw"]
+            energy = self._row("P_csp", uid).sum() * dt
+            add("光热", uid, p_nom, energy, ann(st, p_nom),
+                st["fom_wan_yuan_per_wan_kw_year"] * p_nom * ratio,
+                st["vom_wan_yuan_per_wan_kwh"] * energy, 0.0)
+
+        # 友好站：FOM=风/光 om×容量×T/8760+电池 capex×om_ratio（模块口径：末项不折算）；
+        # 变动=电池老化 degradation×Σ(充+放)×dt（re_integrated.py 成本段同式）；
+        # 投资按风+光容量年化（MATLAB Inv_fr 口径，不含站内电池）
+        for station in self._stations():
+            uid = station["uid"]
+            wind, pv, bat = station["wind"], station["pv"], station["battery"]
+            w_cap, p_cap = wind["p_nom_wan_kw"], pv["p_nom_wan_kw"]
+            e_cap, p_bat = bat["energy_wan_kwh"], bat["power_wan_kw"]
+            capex = (p_bat * bat["capex_power_wan_yuan_per_wan_kw"]
+                     + e_cap * bat["capex_energy_wan_yuan_per_wan_kwh"])
+            degrade = capex * bat["replacement_factor"] / (2 * e_cap * bat["cycle_life"])
+            throughput = (self._row("P_fr_es_c", uid) + self._row("P_fr_es_d", uid)).sum() * dt
+            add("新能源友好站", uid, w_cap + p_cap,
+                self._row("P_fr_out", uid).sum() * dt,
+                ann(wind, w_cap) + ann(pv, p_cap),
+                (wind["om_wan_yuan_per_wan_kw_year"] * w_cap
+                 + pv["om_wan_yuan_per_wan_kw_year"] * p_cap) * T / 8760 + capex * bat["om_ratio_per_year"],
+                degrade * throughput, 0.0)
+
+        # 抽水蓄能：仅固定运维
+        for unit in self._units("pumped_hydro"):
+            uid, st, p_nom = unit["uid"], unit["static"], unit["p_nom_wan_kw"]
+            add("抽水蓄能", uid, p_nom, self._row("P_ps_g", uid).sum() * dt,
+                ann(st, p_nom), st["fom_wan_yuan_per_wan_kw_year"] * p_nom * ratio, 0.0, 0.0)
+
+        # 独立电化学储能：FOM=(功率+能量两项)×折算（storage.py §4.5 口径）；
+        # 投资按功率/能量两键分别年化（电池无单一 inv_cost 键，对标 Excel 两成本列）
+        for unit in self._units("battery"):
+            uid, st = unit["uid"], unit["static"]
+            p_nom, e_nom = unit["power_wan_kw"], unit["energy_wan_kwh"]
+            om_power = st["capex_power_wan_yuan_per_wan_kw"] * st["om_ratio_per_year"]
+            om_energy = st["capex_energy_wan_yuan_per_wan_kwh"] * st["om_ratio_per_year"]
+            ann_factor = crf(st["lifetime_years"]) * T * dt / 8760
+            add("独立电化学储能", uid, p_nom, self._row("P_bat_d", uid).sum() * dt,
+                (st["capex_power_wan_yuan_per_wan_kw"] * p_nom
+                 + st["capex_energy_wan_yuan_per_wan_kwh"] * e_nom) * ann_factor,
+                (om_power * p_nom + om_energy * e_nom) * ratio, 0.0, 0.0)
+
+        # 氢储能：FOM=电解槽+储罐+燃料电池三段（storage.py 口径），投资按燃料电池功率
+        for unit in self._units("hydrogen"):
+            uid, st = unit["uid"], unit["static"]
+            p_fc = st["fuelcell_power_wan_kw"]
+            add("氢储能", uid, p_fc, self._row("P_h2_fc", uid).sum() * dt, ann(st, p_fc),
+                (st["fom_electrolyzer_wan_yuan_per_wan_kw_year"] * st["electrolyzer_power_wan_kw"]
+                 + st["fom_tank_wan_yuan_per_kg_year"] * st["tank_capacity_kg"]
+                 + st["fom_fuelcell_wan_yuan_per_wan_kw_year"] * p_fc) * ratio, 0.0, 0.0)
+
+        # 压缩空气储能：FOM 两项+补燃燃料费（storage.py 口径）
+        for unit in self._units("caes"):
+            uid, st = unit["uid"], unit["static"]
+            p_nom, e_nom = unit["power_wan_kw"], unit["energy_wan_kwh"]
+            fuel = 0.0
+            if ("fuel_consumption_per_wan_kwh" in st or "fuel_price_wan_yuan_per_unit" in st):
+                fuel = st["fuel_consumption_per_wan_kwh"] * st["fuel_price_wan_yuan_per_unit"]
+            add("压缩空气储能", uid, p_nom, self._row("P_caes_d", uid).sum() * dt,
+                ann(st, p_nom),
+                (st["om_power_wan_yuan_per_wan_kw_year"] * p_nom
+                 + st["om_energy_wan_yuan_per_wan_kwh_year"] * e_nom) * ratio,
+                fuel * self._row("P_caes_d", uid).sum() * dt, 0.0)
+        return rows
+
+    def _system_costs(self) -> Dict[str, float]:
+        """系统级费用项（万元）与本省实际供电量，口径同 MATLAB CostSummary/C_curt 汇总。
+
+        Returns:
+            Dict[str, float]: 键 dr/curtail/shed/inter/hot_short/cold_short（万元）
+            与 served（万千瓦时，响应后负荷−失负荷）。
+        """
+        T, dt = self.T, self.dt
+        static = self.data["system"]["static"]
+        dr = 0.0
+        for zone in self.data["zones"]:
+            for comp in zone.get("demand_response", {}).get("companies", []):
+                cst = comp["static"]
+                dr += cst["fixed_om_wan_yuan"] * T / 8760
+                dr += self._row("P_dr_cut", comp["uid"]).sum() * dt * cst["cost_wan_yuan_per_wan_kwh"]
+
+        # 弃电惩罚：风光场站 + 友好站弃风弃光 + 水电弃水（光热弃热不定价，不在目标内）
+        curtail = 0.0
+        for res in ("wind", "pv"):
+            for farm in self._farms(res):
+                curtail += self._row(f"P_{res}_curt", farm["uid"]).sum() * dt \
+                    * farm["static"]["curtail_penalty_wan_yuan_per_wan_kwh"]
+        for station in self._stations():
+            uid = station["uid"]
+            curtail += (self._row("P_fr_wind_curt", uid)
+                        * station["wind"]["curtail_penalty_wan_yuan_per_wan_kwh"]
+                        + self._row("P_fr_pv_curt", uid)
+                        * station["pv"]["curtail_penalty_wan_yuan_per_wan_kwh"]).sum() * dt
+        for unit in self._units("hydro"):
+            group = self._g(f"E_hydro_curt_{unit['uid']}")
+            curtail += sum(group.values()) * unit["static"].get(
+                "curtail_water_penalty_wan_yuan_per_wan_kwh", 0.0)
+
+        shed = 0.0
+        for zone in self.data["zones"]:
+            shed += self._row("P_shed", zone["zone_id"]).sum() * dt \
+                * zone["load"]["static"]["shed_penalty_wan_yuan_per_wan_kwh"]
+
+        inter = sum(self._g("P_inter_export").values()) * dt \
+            * static["inter_export_penalty_wan_yuan_per_wan_kwh"]
+        hot = sum(self._g("R_hot_shortage").values()) * dt \
+            * static["hot_reserve_shortage_wan_yuan_per_wan_kwh"]
+        cold = sum(self._g("R_cold_shortage").values()) * dt \
+            * static["cold_reserve_shortage_wan_yuan_per_wan_kwh"]
+        served = (self._load_series(True) - self._sum("P_shed", None)).sum() * dt
+        return {"dr": dr, "curtail": curtail, "shed": shed, "inter": inter,
+                "hot_short": hot, "cold_short": cold, "served": served}
+
+    @staticmethod
+    def _cost_label(value: float) -> str:
+        """成本面板数值标注（同 MATLAB：0 记 0，绝对值<0.01 用四位有效数字，否则两位小数）。"""
+        if abs(value) < 1e-10:
+            return "0"
+        return f"{value:.4g}" if abs(value) < 0.01 else f"{value:.2f}"
+
+    def _cost_barh(self, ax, names: List[str], values: List[float], title: str,
+                   color: tuple) -> None:
+        """成本构成面板单条 barh（横轴独立、带数值标注，同 MATLAB costPanel 画法）。"""
+        if not values:
+            values, names = [0.0], ["无此项费用"]
+        ax.barh(np.arange(len(values)), values, 0.65, color=color, edgecolor="none")
+        scale = max(1.0, max(abs(v) for v in values))
+        for i, v in enumerate(values):
+            ax.text(v + 0.02 * scale, i, " " + self._cost_label(v),
+                    fontsize=9, va="center")
+        ax.set_yticks(np.arange(len(names)))
+        ax.set_yticklabels(names, fontsize=9)
+        ax.invert_yaxis()
+        ax.set_xlim(min(0.0, min(values)) * 1.2, scale * 1.35)
+        ax.set_xlabel("成本 / 万元")
+        ax.set_title(title, fontsize=11)
+        ax.grid(axis="x", alpha=0.12)
+        ax.set_axisbelow(True)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+
+    def plot_cost_composition(self, out_dir: str) -> str:
+        """画 01_成本构成：六联 barh（总览+发电变动+各类 FOM+排放+储能变动+系统其他）。"""
+        rows = self._cost_rows()
+        sysc = self._system_costs()
+
+        def agg(field: str, storage: Optional[bool] = None) -> List[float]:
+            return [sum(r[field] for r in rows
+                        if r["type"] == t and (storage is None
+                                               or _COST_STORAGE_MASK[_COST_TYPES.index(t)] == storage))
+                    for t in _COST_TYPES]
+
+        gen_cost = sum(r["fom"] + r["var"] + r["emis"] for r in rows
+                       if not _COST_STORAGE_MASK[_COST_TYPES.index(r["type"])])
+        sto_cost = sum(r["fom"] + r["var"] for r in rows
+                       if _COST_STORAGE_MASK[_COST_TYPES.index(r["type"])])
+        total = gen_cost + sto_cost + sysc["dr"] + sysc["curtail"] + sysc["shed"] \
+            + sysc["inter"] + sysc["hot_short"] + sysc["cold_short"]
+
+        emis_types = [t for t, v in zip(_COST_TYPES, agg("emis")) if abs(v) > 1e-10]
+        other_names = ["需求响应", "弃电惩罚", "失负荷惩罚", "省间互济", "热备用不足费用", "冷备用不足费用"]
+        other_vals = [sysc["dr"], sysc["curtail"], sysc["shed"], sysc["inter"],
+                      sysc["hot_short"], sysc["cold_short"]]
+        panels = [
+            (["发电成本", "储能成本"] + other_names,
+             [gen_cost, sto_cost] + other_vals, "目标函数总览"),
+            (_COST_TYPES, agg("var", storage=False), "发电设备：燃料、启停及变动费用"),
+            (_COST_TYPES, agg("fom"), "各类设备：固定运维"),
+            (emis_types or ["无排放费用"], agg("emis") if emis_types else [0.0],
+             "各类设备：碳排放与污染物费用"),
+            (_COST_TYPES, agg("var", storage=True), "储能设备：补燃燃料费用"),
+            (other_names, other_vals, "需求响应及系统其他费用"),
+        ]
+        fig, axes = plt.subplots(2, 3, figsize=(18.0, 10.5))
+        for ax, (names, values, title), color in zip(
+                axes.flat, panels, _COST_PANEL_COLORS):
+            self._cost_barh(ax, names, values, title, color)
+        fig.suptitle(f"海南成本构成｜全周期{self.T}小时，总成本（运行费用重算）{total:.2f} 万元",
+                     fontsize=13)
+        fig.tight_layout()
+        return _save(fig, out_dir, "01_成本构成")
+
+    def plot_lcoe(self, out_dir: str) -> str:
+        """画 11_度电成本：左=14 类电源四段 stacked 度电成本，右=系统分项折合度电。"""
+        rows = self._cost_rows()
+        sysc = self._system_costs()
+        inv_all = sum(r["inv"] for r in rows)
+
+        def agg(field: str) -> List[float]:
+            return [sum(r[field] for r in rows if r["type"] == t) for t in _COST_TYPES]
+
+        energy = [sum(r["energy"] for r in rows if r["type"] == t) for t in _COST_TYPES]
+        parts = np.array([agg("inv"), agg("fom"), agg("var"), agg("emis")])  # (4, 14)
+        show = [i for i, e in enumerate(energy) if e > 1e-6]
+        lcoe = np.divide(parts.sum(axis=0), energy,
+                         out=np.full(len(energy), np.nan), where=np.array(energy) > 1e-6)
+
+        fig, (ax_l, ax_r) = plt.subplots(1, 2, figsize=(15.0, 7.8))
+        y = np.arange(len(show))
+        left = np.zeros(len(show))
+        for k in range(4):
+            seg = np.divide(parts[k], energy, out=np.zeros(len(energy)),
+                            where=np.array(energy) > 1e-6)
+            vals = seg[show]
+            ax_l.barh(y, vals, 0.65, left=left, color=_LCOE_COLORS[k],
+                      edgecolor="none", label=["年化投资", "固定运维", "燃料及变动", "排放"][k])
+            left += vals
+        for i, v in zip(y, lcoe[show]):
+            ax_l.text(max(v, 0.0), i, f" {v:.3f}", fontsize=9, va="center",
+                      color=(0.25, 0.28, 0.32))
+        ax_l.set_yticks(y)
+        ax_l.set_yticklabels([_COST_TYPES[i] for i in show], fontsize=9)
+        ax_l.invert_yaxis()
+        ax_l.set_xlabel("度电成本 / 元/kWh")
+        ax_l.set_title("分电源度电成本")
+        ax_l.legend(loc="lower right", fontsize=8, frameon=False)
+        ax_l.grid(axis="x", alpha=0.12)
+        ax_l.set_axisbelow(True)
+        ax_l.spines["top"].set_visible(False)
+        ax_l.spines["right"].set_visible(False)
+
+        sys_names = ["年化投资", "固定运维", "燃料及变动", "排放", "需求响应", "省间互济"]
+        sys_vals = [inv_all, sum(agg("fom")), sum(agg("var")), sum(agg("emis")),
+                    sysc["dr"], sysc["inter"]]
+        served = sysc["served"]
+        per_kwh = [v / served for v in sys_vals] if served > 1e-9 else [0.0] * 6
+        penalty = (sysc["curtail"] + sysc["shed"] + sysc["hot_short"] + sysc["cold_short"]) / served \
+            if served > 1e-9 else 0.0
+        system_lcoe = sum(per_kwh)
+        ax_r.barh(np.arange(6), per_kwh, 0.65, color=(0.16, 0.43, 0.65), edgecolor="none")
+        for i, v in enumerate(per_kwh):
+            ax_r.text(max(v, 0.0), i, f" {v:.4f}", fontsize=9, va="center",
+                      color=(0.25, 0.28, 0.32))
+        ax_r.set_yticks(np.arange(6))
+        ax_r.set_yticklabels(sys_names, fontsize=9)
+        ax_r.invert_yaxis()
+        ax_r.set_xlabel("折合度电 / 元/kWh")
+        ax_r.set_title(f"系统度电成本 {system_lcoe:.4f} 元/kWh"
+                       f"（含弃电、失负荷及备用不足费用 {system_lcoe + penalty:.4f}）", fontsize=11)
+        ax_r.grid(axis="x", alpha=0.12)
+        ax_r.set_axisbelow(True)
+        ax_r.spines["top"].set_visible(False)
+        ax_r.spines["right"].set_visible(False)
+
+        rate_pct = self.data["system"]["static"]["discount_rate"] * 100
+        fig.suptitle(f"海南度电成本｜全部{self.T}小时，本省供电量{served / 1e5:.2f}亿kWh",
+                     fontsize=13)
+        fig.text(0.5, 0.015, f"投资按折现率{rate_pct:.1f}%、寿命期等额年化并按T/8760计入；"
+                             "储能按放电量、友好站按净上网计；弃电与失负荷惩罚不计入主口径",
+                 ha="center", fontsize=9)
+        fig.tight_layout(rect=(0, 0.03, 1, 1))
+        return _save(fig, out_dir, "11_度电成本")
+
+    def plot_unit_price(self, out_dir: str) -> str:
+        """画 12_分设备电价：逐台四段 stacked 度电成本（保本上网电价，MATLAB 口径为表）。"""
+        rows = [r for r in self._cost_rows() if r["energy"] > 1e-6]
+        if not rows:
+            return ""
+        labels = [f"{r['type']} {s}" for r, s in zip(rows, _short_labels([r["name"] for r in rows]))]
+        parts = np.array([[r["inv"], r["fom"], r["var"], r["emis"]] for r in rows])  # (n, 4)
+        energy = np.array([r["energy"] for r in rows])
+        segs = (parts.T / energy).T  # 元/kWh（万元/万千瓦时 = 元/kWh）
+        lcoe = segs.sum(axis=1)
+
+        fig, ax = plt.subplots(figsize=(13.0, max(7.0, 0.32 * len(rows) + 2.5)))
+        y = np.arange(len(rows))
+        left = np.zeros(len(rows))
+        for k, (name, color) in enumerate(zip(["年化投资", "固定运维", "燃料及变动", "排放"],
+                                              _LCOE_COLORS)):
+            ax.barh(y, segs[:, k], 0.65, left=left, color=color, edgecolor="none", label=name)
+            left += segs[:, k]
+        for i, v in enumerate(lcoe):
+            ax.text(max(v, 0.0), i, f" {v:.3f}", fontsize=8, va="center",
+                    color=(0.25, 0.28, 0.32))
+        ax.set_yticks(y)
+        ax.set_yticklabels(labels, fontsize=8)
+        ax.invert_yaxis()
+        ax.set_xlabel("度电成本 / 元/kWh")
+        rate_pct = self.data["system"]["static"]["discount_rate"] * 100
+        ax.set_title(f"分设备电价（逐台度电成本）｜覆盖投资（折现率{rate_pct:.1f}%）、运维、"
+                     "燃料与排放的保本上网电价，不含税费与输配电费", fontsize=11)
+        ax.legend(loc="lower right", fontsize=8, frameon=False)
+        ax.grid(axis="x", alpha=0.12)
+        ax.set_axisbelow(True)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        fig.tight_layout()
+        return _save(fig, out_dir, "12_分设备电价")
+
     def plot_all(self, out_dir: str) -> List[str]:
         """依序画全部结果图，返回保存路径列表（无设备的图自动跳过）。"""
         os.makedirs(out_dir, exist_ok=True)
@@ -1307,7 +1727,8 @@ class ResultsPlotter:
         single = (self.plot_operation, self.plot_thermal, self.plot_device_stats,
                   self.plot_renewable, self.plot_hydro, self.plot_shed,
                   self.plot_dr, self.plot_reserve, self.plot_maintenance,
-                  self.plot_coal_maintenance_gantt)
+                  self.plot_coal_maintenance_gantt, self.plot_cost_composition,
+                  self.plot_lcoe, self.plot_unit_price)
         multi = (self.plot_pumped_hydro, self.plot_storage, self.plot_csp,
                  self.plot_friendly)
         for plot in single:

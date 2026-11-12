@@ -12,8 +12,6 @@ png 输出到 output/figures/<csv 文件名>/ 目录。
   python scripts/plot_results.py --csv output/solve_336_gurobi_20261111_094831.csv
   python scripts/plot_results.py --csv ... --json 其他数据.json --out 自定义目录
 
-01_成本构成、11_度电成本、12_分设备电价未实现（成本段合计与投资/折现率不在
-解 CSV 与 JSON 中），见 src/solution/plotting.py 模块说明。
 """
 
 import argparse
@@ -54,8 +52,6 @@ def main() -> None:
     print(f"T = {T} 小时，共保存 {len(saved)} 张图 → {out_dir}/")
     for path in saved:
         print(f"  {os.path.basename(path)}")
-    print("未实现：01_成本构成 / 11_度电成本 / 12_分设备电价"
-          "（成本段合计与投资折现率不在解 CSV 与 JSON 中）")
 
 
 if __name__ == "__main__":

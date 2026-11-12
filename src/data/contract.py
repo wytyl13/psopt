@@ -12,6 +12,7 @@ from typing import TypedDict, List, Optional, Dict, Any
 class SystemStatic(TypedDict):
     co2_emission_cap_t: Optional[float]             # 碳排放总量约束（吨）
     re_utilization_target: Optional[float]          # 新能源利用率目标（如 0.95）
+    inter_export_penalty_wan_yuan_per_wan_kwh: Optional[float]  # 省间互济净送出惩罚单价（channels 非空时必填，2026-11-11 同步方案 #7a）
 
 class SystemTimeseries(TypedDict):
     is_heating_t: List[int]                         # 供暖期标记（0/1），海南全0

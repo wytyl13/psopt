@@ -74,8 +74,8 @@ def build_hydro(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
         # Word 2.1.4/2.1.5「三、运行成本」：固定运行维护成本。
         # Word 公式：C_hydro^fix = Σ_i c_i^hydro,fix * P_i^hydro,rated。
-        # 当前循环计算单台机组的 c_i^hydro,fix * P_i^hydro,rated。
-        fom = st.get("fom_wan_yuan_per_wan_kw_year", 0.0) * p_nom
+        # 年度费用按本周期小时数折算（MATLAB fixedCostScale 口径，2026-11-11 同步方案 #6）。
+        fom = st["fom_wan_yuan_per_wan_kw_year"] * p_nom * T / 8760
         total_cost = total_cost + fom
 
         if unit_type == "ror":

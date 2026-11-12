@@ -75,17 +75,21 @@ EXPECTED_CONSTRS = {
         "coal_pwl_def": 288,
         "coal_ramp_up": 288, "coal_ramp_down": 288,
         "coal_cold_off": 288, "coal_cold_maint": 288,
-        "coal_min_up": 212, "coal_min_down": 212,
+        # 最小启停尾端截断（2026-11-11 同步方案 #5）：每 t 一行（整窗或截断到周期末），288=12台×24h
+        "coal_min_up": 288, "coal_min_down": 288,
         # 初态决策变量边界 2 条/台（u_init/P_init 建于变量区，边界按 t=0 供暖态取值）
         "coal_init_pmin": 12, "coal_init_pmax": 12,
     },
-    # 24h、1 分区、4 家全 cut：削减上限 4×24、年限额 4（日限额段已注释 2026-11-10）、负荷等式+失负荷边界各 24
+    # 24h、1 分区、4 家全 cut：削减上限/响应状态邀约各 4×24、年限额 4（日限额段已注释 2026-11-10）、负荷等式+失负荷边界各 24；
+    # 滑窗 84=Σ(T−L_i)：A=24−4、B/C/D=24−3、24−2、24−3（L=floor(max_response_duration_h)，2026-11-11 同步方案 #1）
     "load": {
-        "dr_cut_max": 96, "dr_daily_max": 0, "dr_annual_max": 4,
+        "dr_cut_max": 96, "dr_cut_z_avail": 96, "dr_cut_dur": 84,
+        "dr_daily_max": 0, "dr_annual_max": 4,
         "load_balance": 24, "shed_bound": 24,
     },
     # 24h、19 台：456=19×24；heat_run 24=洋浦（heating_unit=1）全年必开；
-    # 前向窗截断 min_up 361=19台×19（min_up_h=6，t≤18）、min_down 399=19台×21（min_down_h=4，t≤20）；
+    # 最小启停尾端截断（2026-11-11 同步方案 #5）：min_up/min_down 每 t 一行（整窗或截断到周期末），
+    # 各 456=19台×24h（原前向窗跳过式 361/399 已废）；
     # 初态边界 2 条/台
     "gas": {
         "gas_logic": 456, "gas_mutex": 456, "gas_maint": 456,
@@ -94,7 +98,7 @@ EXPECTED_CONSTRS = {
         "gas_ramp_up": 456, "gas_ramp_down": 456,
         "gas_cold_off": 456, "gas_cold_maint": 456,
         "gas_init_pmin": 19, "gas_init_pmax": 19,
-        "gas_min_up": 361, "gas_min_down": 399,
+        "gas_min_up": 456, "gas_min_down": 456,
     },
     # 24h、7 台（对方 2026-11 合入版：启停优化决策 u_bio/y_st/y_sd + V/W 递推计数；
     # start/stop_count 前缀含 initial 行：175=168 逐时 + 7 初值）
@@ -178,10 +182,10 @@ EXPECTED_OBJECTIVE = {
         "forbid": ["P_coal", "R_hot_coal", "R_cold_coal", "m_coal", "v_mt_coal", "MT_count_coal"],
         "quad": [],
     },
-    # actual_load 被等式钉住，不进成本；P_shed/P_dr_cut 各一族线性成本
+    # actual_load 被等式钉住，不进成本；P_shed/P_dr_cut 各一族线性成本；z_dr_cut 纯状态变量不进成本
     "load": {
         "appear": ["P_shed", "P_dr_cut"],
-        "forbid": ["actual_load"],
+        "forbid": ["actual_load", "z_dr_cut"],
         "quad": [],
     },
     # 气电燃料线性：P_gas 直接进目标（气耗 q×气价+碳价，区别于煤电折线 δ 承载成本）；

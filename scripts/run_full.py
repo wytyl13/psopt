@@ -175,6 +175,13 @@ def main():
     n_bin = sum(len(model.get_var(n)) for n in model.get_binary_var_names())
     print(f"模型规模（{args.horizon}h）：变量 {model.num_vars}（二进制 {n_bin}），约束 {model.num_constrs}")
 
+    # 大算例内存保险（2026-11-11 OOM 排查结论）：仅 gurobi + ≥4320h 生效，
+    # 小算例保持默认多线程；Method/NodefileStart 为 Gurobi 专属参数名，COPT 不认
+    if args.solver == "gurobi" and args.horizon >= 4320:
+        model.set_param("Threads", 1)          # 单线程：防并发 LP 内存倍增
+        model.set_param("Method", 1)           # 双对偶单纯形：避开 barrier/并发的内存开销
+        model.set_param("NodefileStart", 0.5)  # 分支树超 0.5GB 落盘（落当前目录，崩了手动清）
+
     if args.mode == "lp":
         out = f"output/full_{args.horizon}.lp"
         model.write_lp(out)

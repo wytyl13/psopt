@@ -58,9 +58,9 @@ def build_re_integrated(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         model.add_constr(initial_energy >= e_min, name=f"fr_soc_initial_min_{uid}")
         model.add_constr(initial_energy <= e_max, name=f"fr_soc_initial_max_{uid}")
 
-        # 固定运维成本
-        total_cost = total_cost + wind["om_wan_yuan_per_wan_kw_year"] * wind["p_nom_wan_kw"]
-        total_cost = total_cost + pv["om_wan_yuan_per_wan_kw_year"] * pv["p_nom_wan_kw"]
+        # 固定运维成本（年度费用按本周期小时数折算，MATLAB fixedCostScale 口径，2026-11-11 同步方案 #6）
+        total_cost = total_cost + wind["om_wan_yuan_per_wan_kw_year"] * wind["p_nom_wan_kw"] * T / 8760
+        total_cost = total_cost + pv["om_wan_yuan_per_wan_kw_year"] * pv["p_nom_wan_kw"] * T / 8760
         capex = (
             p_bat * bat["capex_power_wan_yuan_per_wan_kw"]
             + e_bat * bat["capex_energy_wan_yuan_per_wan_kwh"]

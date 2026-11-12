@@ -648,6 +648,9 @@ class DataValidator:
                 self._check_curve(cut_max, "nn", f"[{zone_id}] 需求响应 {comp_uid} 逐时削减上限")
                 if cut_max and max(cut_max) > potential + 1e-9:
                     raise DataValidationError(f"数值非法: [{zone_id}] 需求响应 {comp_uid} 逐时削减上限超过潜力（{max(cut_max)} > {potential}）。")
+                self._check_number(comp.get("static", {}).get("max_response_duration_h"), f"[{zone_id}] 需求响应 {comp_uid} 最大响应时长", lo=0.0, integer=False)
+                if (comp.get("static", {}).get("max_response_duration_h") or 0) <= 0:
+                    raise DataValidationError(f"数值非法: [{zone_id}] 需求响应 {comp_uid} 最大响应时长须大于 0。")
 
 
     def _check_matlab_reserve(self, system: dict, zones: list[dict]) -> None:

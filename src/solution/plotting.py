@@ -765,13 +765,12 @@ class ResultsPlotter:
         if not units:
             return None
 
-        # 1. 逐站出力与输入边界（强迫出力含径流式，预想出力全体机组）
+        # 1. 逐站出力与输入边界（强迫出力含径流+库容两式，预想出力全体机组）
         per_unit = [self._row("P_hydro", u["uid"]) for u in units]
         forced, expected = np.zeros(self.T), np.zeros(self.T)
         for u in units:
             expected += np.asarray(u["timeseries"]["expected_output_wan_kw_t"][: self.T])
-            if u["type"] == "ror":
-                forced += np.asarray(u["timeseries"]["forced_output_wan_kw_t"][: self.T])
+            forced += np.asarray(u["timeseries"]["forced_output_wan_kw_t"][: self.T])
 
         # 2. 上下两联图
         fig, (ax_u, ax_t) = plt.subplots(2, 1, figsize=(14.5, 8.5))
@@ -1376,13 +1375,22 @@ def plot_input_overview(raw: dict, out_dir: str) -> List[str]:
             sum(f["p_nom_wan_kw"] for f in farms("pv")),
             sum(u["p_nom_wan_kw"] for u in units("csp")),
             sum(s["wind"]["p_nom_wan_kw"] + s["pv"]["p_nom_wan_kw"] for s in stations())]
-    counts = [len(units("coal")), len(units("gas")), len(units("nuclear")),
-              len(units("biomass")),
-              sum(1 for u in units("hydro") if u["type"] == "ror"),
-              sum(1 for u in units("hydro") if u["type"] == "res"),
-              sum(1 for f in farms("wind") if "海风" not in f["uid"]),
-              sum(1 for f in farms("wind") if "海风" in f["uid"]),
-              len(farms("pv")), len(units("csp")), len(stations())]
+    # 记录数只数正容量记录（MATLAB nnz(c>0) 口径，容量 0 的诉求占位不计）
+    def pos_count(vals) -> int:
+        return sum(1 for v in vals if v > 0)
+
+    counts = [pos_count(u["p_nom_wan_kw"] for u in units("coal")),
+              pos_count(u["p_nom_wan_kw"] for u in units("gas")),
+              pos_count(u["p_nom_wan_kw"] for u in units("nuclear")),
+              pos_count(u["p_nom_wan_kw"] for u in units("biomass")),
+              pos_count(u["p_nom_wan_kw"] for u in units("hydro") if u["type"] == "ror"),
+              pos_count(u["p_nom_wan_kw"] for u in units("hydro") if u["type"] == "res"),
+              pos_count(f["p_nom_wan_kw"] for f in farms("wind") if "海风" not in f["uid"]),
+              pos_count(f["p_nom_wan_kw"] for f in farms("wind") if "海风" in f["uid"]),
+              pos_count(f["p_nom_wan_kw"] for f in farms("pv")),
+              pos_count(u["p_nom_wan_kw"] for u in units("csp")),
+              pos_count(s["wind"]["p_nom_wan_kw"] + s["pv"]["p_nom_wan_kw"]
+                        for s in stations())]
 
     # 2. 三联图：分类装机 barh、记录数 barh、分区堆叠柱（底行横跨）
     fig = plt.figure(figsize=(15.0, 9.0))

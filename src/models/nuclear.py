@@ -49,9 +49,9 @@ def build_nuclear(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         ramp_down = st["ramp_down_wan_kw_per_h"] * dt
         fuel_cost = st["fuel_cost_wan_yuan_per_wan_kwh"]
 
-        # 【目标函数：固定运维成本】C_fom_i = c_fom_i * P_nom_i。
-        # 含义：固定运维成本只与装机容量有关，每台机组在目标函数中计取一次。
-        total_cost += st["fom_wan_yuan_per_wan_kw_year"] * p_nom
+        # 【目标函数：固定运维成本（按仿真时长折算）】C_fom_i = c_fom_i * P_nom_i * T/8760。
+        # 含义：固定运维成本只与装机容量有关，年度费用按本周期小时数折算（MATLAB fixedCostScale 口径，2026-11-11 同步方案 #6）。
+        total_cost += st["fom_wan_yuan_per_wan_kw_year"] * p_nom * T / 8760
 
         # 期初沿用首时段的检修状态，按同样的技术出力上下限确定期初出力范围。
         m_prev = maintenance_t[0]

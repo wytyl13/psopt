@@ -10,9 +10,9 @@
 大类：
 - 汇总侧：发电侧出力汇总（9 电源 + 4 储能，13 组取数名单见网络对照文档）、
   分区净受入汇总
-- 决策变量：省内断面线路功率 P_line、省间互济通道 F_inter/F_inter_abs
-  （通道空表不激活）；既定跨省计划曲线为外生参数，非变量
-- 约束族：线路正/反向容量、互济正/反向容量与绝对值线性化、最终功率平衡
+- 决策变量：省内断面线路功率 P_line、省间互济通道 F_inter、省级净送出正部
+  P_inter_export（通道空表不激活）；既定跨省计划曲线为外生参数，非变量
+- 约束族：线路正/反向容量、互济正/反向容量、省级净送出正部线性化、最终功率平衡
 - 成本段：省间互济惩罚（空通道时 0.0）
 
 对应文档：
@@ -162,36 +162,56 @@ def build_network(model: Model, zone_data: dict, sys_data: dict, all_zones_data:
     inter_cost = 0.0
     if len(channels) > 0:
         
-        # ── 4.1 构建变量：通道交换功率 F_inter 及其绝对值 F_inter_abs ──
+        # ── 4.1 构建变量：通道交换功率 F_inter ──
         try:
             F_inter = model.get_var("F_inter")
-            F_inter_abs = model.get_var("F_inter_abs")
         except KeyError:
             F_inter = model.add_var(
                 "F_inter",
                 index_set=[(ch["name"], t) for ch in channels for t in range(T)],
                 lb=-float('inf'), ub=float('inf'), vtype='C'
             ) # 正值 = 沿参考方向 from→to 输送；键=通道名（同 P_line 键法）
-            F_inter_abs = model.add_var(
-                "F_inter_abs",
-                index_set=[(ch["name"], t) for ch in channels for t in range(T)],
-                lb=0.0, ub=float('inf'), vtype='C'
-            )
 
-            
-            # ── 4.2 构建省间约束（正向上限约束、反向上限约束、绝对值约束）和惩罚成本 ──
+
+            # ── 4.2 构建省间约束（正/反向容量）和省级净送出正部惩罚成本 ──
+            # 2026-11-11 同步方案 #7a：惩罚由通道绝对流量（一进一出各罚）改为省级净送出
+            # 正部（一省多通道可抵消），对齐 MATLAB P_inter_export/C_inter_penalty；
+            # 删 F_inter_abs 变量与绝对值线性化族（Python 无过网费键，无成本挂靠）
+            c_inter = sys_data["system"]["static"]["inter_export_penalty_wan_yuan_per_wan_kwh"] # 净送出惩罚单价（channels 非空时必填）
+
             for ch in channels:
                 name = ch["name"]
                 cap_f = ch["capacity_fwd_wan_kw"] # 正向（from→to）上限
                 cap_r = ch["capacity_rev_wan_kw"] # 反向上限
-                penalty = ch["penalty_wan_yuan_per_wan_kwh"] # 互济惩罚单价
                 for t in range(T):
                     model.add_constr(F_inter[name, t] <= cap_f, name=f"inter_f_max_{name}_{t}") # Math: 省间互济能力约束（正向）：\quad F^{inter}_{h,t} \le \bar{F}^{fwd}_{h}
                     model.add_constr(F_inter[name, t] >= -cap_r, name=f"inter_r_max_{name}_{t}") # Math: 省间互济能力约束（反向）：\quad F^{inter}_{h,t} \ge -\bar{F}^{rev}_{h}
-                    model.add_constr(F_inter_abs[name, t] >= F_inter[name, t], name=f"inter_abs_pos_{name}_{t}") # Math: 省间互济绝对值线性化：\quad F^{abs}_{h,t} \ge F^{inter}_{h,t}
-                    model.add_constr(F_inter_abs[name, t] >= -F_inter[name, t], name=f"inter_abs_neg_{name}_{t}") # Math: 省间互济绝对值线性化：\quad F^{abs}_{h,t} \ge -F^{inter}_{h,t}
-                    inter_cost = inter_cost + F_inter_abs[name, t] * dt * penalty
-                    # Math: 省间互济惩罚成本：\quad C^{inter}=\Delta t \sum_{h,t}\pi_h F^{abs}_{h,t}
+
+            # 省级净受入（仅优化通道；外生跨省计划曲线不计入，MATLAB P_inter_province 同口径）
+            zone2prov = {z["zone_id"]: z["province_id"] for z in all_zones_data["zones"]}
+            prov_net = {} # {province_id: {t: 该省通道净受入表达式}}，正=净受入、负=净送出
+            for ch in channels:
+                p_to = zone2prov[ch["to_zone"]]
+                p_from = zone2prov[ch["from_zone"]]
+                if p_to == p_from:
+                    continue # 同省通道两端反号抵消，对省级净送出贡献为 0
+                for p in (p_to, p_from):
+                    prov_net.setdefault(p, {t: 0.0 for t in range(T)})
+                for t in range(T):
+                    prov_net[p_to][t] = prov_net[p_to][t] + F_inter[ch["name"], t]
+                    prov_net[p_from][t] = prov_net[p_from][t] - F_inter[ch["name"], t]
+
+            # 省级净送出正部（lb=0 即 P_exp ≥ 0，线性化第二条 ≥ −净受入 逐省逐时一行）
+            P_inter_export = model.add_var(
+                "P_inter_export",
+                index_set=[(p, t) for p in prov_net for t in range(T)],
+                lb=0.0, ub=float('inf'), vtype='C'
+            )
+            for p in prov_net:
+                for t in range(T):
+                    model.add_constr(P_inter_export[p, t] >= -prov_net[p][t], name=f"inter_export_{p}_{t}") # Math: 省级净送出正部线性化：\quad P^{exp}_{prov,t} \ge -\sum_{h}\sigma_{prov,h} F^{inter}_{h,t}（净受入为负即净送出时取正部；σ 为通道端点符号，to 端 +1、from 端 −1）
+                    inter_cost = inter_cost + P_inter_export[p, t] * dt * c_inter
+                    # Math: 省间互济惩罚成本（省级净送出口径）：\quad C^{inter}=\Delta t \, c_{exp}\sum_{prov,t} P^{exp}_{prov,t}
 
         # ── 4.3 汇总分区净受入 ──
         for ch in channels:

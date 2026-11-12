@@ -244,12 +244,14 @@ class TruncWindowStrategy:
         is_int = np.isin(vt, ["B", "I"])
         assert (hours[is_int] >= 0).all(), "存在未映射小时的整数变量（MATLAB L1676 同款断言）"
 
-        # 列号工具：按组名取列、按列序取 Var 对象（真模型批量设界用）
+        # 列号工具：按组名取列、按列序取 Var 对象（真模型批量设界用）。
+        # Var 对象按矩阵列名查表对齐——不依赖 _vars 迭代序（同名组交错创建时
+        # 迭代序 ≠ 求解器列序，如 load.py 的 P_dr_cut/z_dr_cut 逐家企业交替建组）
         col_of = {nm: i for i, nm in enumerate(names)}
-        column_vars = []
-        for entry in model._vars.values():
-            column_vars.extend(entry.values() if isinstance(entry, dict) else [entry])
-        assert [v.name for v in column_vars] == names, "列序与登记顺序不一致，批量设界不可用"
+        var_by_name = {v.name: v for entry in model._vars.values()
+                       for v in (entry.values() if isinstance(entry, dict) else [entry])}
+        assert len(var_by_name) == len(names) == n, "变量名重复或登记缺失，批量设界不可用"
+        column_vars = [var_by_name[nm] for nm in names]
         int_vars = [column_vars[i] for i in np.flatnonzero(is_int)]
 
         def cols_of(group: str) -> np.ndarray:
@@ -286,7 +288,7 @@ class TruncWindowStrategy:
         # ── 阶段 1：全周期松弛 LP 出下界与起始解（L1722-1736）──
         if not resumed:
             model.relax_integers()
-            st = model.solve()  # LP 不指定 Method，让 Gurobi 按模型自选（障碍法在 8760h 全模型上内存/耗时不可控）
+            st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=1；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
             if st != "OPTIMAL":
                 raise RuntimeError(f"全周期松弛 LP 状态 {st}，模式 B 无法开始（查求解日志）")
             lower = model.get_objval()
@@ -380,7 +382,7 @@ class TruncWindowStrategy:
         xr = np.round(x)
         model.set_bounds_bulk(int_vars, xr[is_int], xr[is_int])
         model.relax_integers()
-        st = model.solve()  # LP 不指定 Method，让 Gurobi 按模型自选（障碍法在 8760h 全模型上内存/耗时不可控）
+        st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=1；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
         if st != "OPTIMAL":
             raise RuntimeError(f"固定状态全周期 LP 状态 {st}，窗口断点已保留")
         x_final, final_obj = model.get_solution(), model.get_objval()
@@ -416,14 +418,14 @@ class TruncWindowStrategy:
                 model.set_bounds_bulk(int_vars, xn[is_int], xn[is_int])
                 model.set_bounds_bulk([column_vars[c] for c in shed_cols],
                                       lb[shed_cols], np.zeros(shed_cols.size))
-                st = model.solve()  # LP 不指定 Method，让 Gurobi 按模型自选（障碍法在 8760h 全模型上内存/耗时不可控）
+                st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=1；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
                 if st == "OPTIMAL":
                     x_final, final_obj, repair_applied = model.get_solution(), model.get_objval(), True
                     print(f"[trunc] 修复后 LP 目标值 {final_obj:.2f}。")
                 else:
                     model.set_bounds_bulk([column_vars[c] for c in shed_cols],
                                           lb[shed_cols], ub[shed_cols])  # 撤修复上界，重解恢复 X 属性
-                    model.solve()  # LP 不指定 Method，让 Gurobi 按模型自选（障碍法在 8760h 全模型上内存/耗时不可控）
+                    model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=1；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
                     print(f"[trunc] 修复后 LP 状态 {st}，保留修复前结果。")
             else:
                 print(f"[trunc] 局部零失负荷修正未成功（{rst}），快速结果仍有失负荷，需扩大窗口或用模式 A 核查。")

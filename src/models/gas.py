@@ -186,10 +186,20 @@ def build_gas(model: Model, zone_data: dict, sys_data: dict) -> Expr:
                 for tau in range(t, t + min_up_h):
                     sum_u = sum_u + u[uid, tau]
                 model.add_constr(sum_u >= min_up_h * y_st[uid, t], name=f"gas_min_up_{uid}_{t}") # Math: 约束(5)：最小连续开机时间 \quad \sum_{\tau=t}^{t+T^{up}_i-1} u_{i,\tau} \ge T^{up}_i \cdot y^{st}_{i,t}（T^{up}_i 为最小连续开机小时数 min\_up\_h；t 时刻启动则 [t, t+T^{up}_i-1] 内 u 全为 1。Word (5) 为滚动时间窗累计式，与前向窗等价，编码统一煤电）
+            else:
+                sum_u = 0.0
+                for tau in range(t, T):
+                    sum_u = sum_u + u[uid, tau]
+                model.add_constr(sum_u >= (T - t) * y_st[uid, t], name=f"gas_min_up_{uid}_{t}") # Math: 约束(5)*：最小连续开机时间尾端截断（2026-11-11 同步方案 #5，对齐 MATLAB 回望式：末 T^{up}_i-1 小时内启动须保持开机到周期末）\quad \sum_{\tau=t}^{T-1} u_{i,\tau} \ge (T-t) \cdot y^{st}_{i,t}
             if t + min_down_h <= T:
                 sum_1_minus_u = 0.0
                 for tau in range(t, t + min_down_h):
                     sum_1_minus_u = sum_1_minus_u + (1 - u[uid, tau])
                 model.add_constr(sum_1_minus_u >= min_down_h * y_sd[uid, t], name=f"gas_min_down_{uid}_{t}") # Math: 约束(6)：最小连续停机时间 \quad \sum_{\tau=t}^{t+T^{down}_i-1} (1-u_{i,\tau}) \ge T^{down}_i \cdot y^{sd}_{i,t}（T^{down}_i 为最小连续停机小时数 min\_down\_h；其余同约束(5)）
+            else:
+                sum_1_minus_u = 0.0
+                for tau in range(t, T):
+                    sum_1_minus_u = sum_1_minus_u + (1 - u[uid, tau])
+                model.add_constr(sum_1_minus_u >= (T - t) * y_sd[uid, t], name=f"gas_min_down_{uid}_{t}") # Math: 约束(6)*：最小连续停机时间尾端截断（同约束(5)*）\quad \sum_{\tau=t}^{T-1} (1-u_{i,\tau}) \ge (T-t) \cdot y^{sd}_{i,t}
 
     return total_cost

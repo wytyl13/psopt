@@ -89,7 +89,7 @@ def build_load_and_dr(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         cts = comp["timeseries"]
         avail_t = cts["available_t"] # 逐小时邀约（1 可削减（转移）/0 不可削减（转移））
         max_potential = cst["max_potential_wan_kw"] # 同一小时最多能削多少功率（企业级静态参数，配合逐小时可削减最大功率）
-        total_cost = total_cost + cst["fixed_om_wan_yuan"] # 固定运维费成本（企业参与需求响应的固定费用）
+        total_cost = total_cost + cst["fixed_om_wan_yuan"] * T / 8760 # 固定运维费成本（企业参与需求响应的年度固定费用，按本周期小时数折算，MATLAB fixedCostScale 口径，2026-11-11 同步方案 #6）
 
         # —— 3.2. 构建削减相关的输入、约束和成本：——
         if comp_type == "cut":
@@ -97,15 +97,29 @@ def build_load_and_dr(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             # —— 3.2.1. 全周期可削减负荷功率相关的输入、约束和成本 ——
             cut_max_t = cts["cut_max_wan_kw_t"] # 可削减的最大功率
             P_cut = model.add_var("P_dr_cut", index_set=[(uid, t) for t in range(T)], lb=0.0, ub=float('inf'), vtype='C') # 实际削减功率
+            z_cut = model.add_var("z_dr_cut", index_set=[(uid, t) for t in range(T)], lb=0.0, ub=1.0, vtype='B') # 削减响应小时状态（1=该小时在响应），用于限制单次连续响应时长（MATLAB z_cut_enterprise）
 
             for t in range(T):
                 model.add_constr(
-                    P_cut[uid, t] <= min(cut_max_t[t], max_potential) * avail_t[t],
+                    P_cut[uid, t] <= min(cut_max_t[t], max_potential) * z_cut[uid, t],
                     name=f"dr_cut_max_{uid}_{t}"
-                ) # Math: 可削减负荷功率约束（Word 2.6）：\quad P^{cut}_{i,t}\le min(P^{cutmax}_{i,t}, P^{maxpot}_i)⋅ 邀约_{i,t}
+                ) # Math: 可削减负荷功率约束（Word 2.6）：\quad P^{cut}_{i,t}\le min(P^{cutmax}_{i,t}, P^{maxpot}_i)⋅ z^{cut}_{i,t}（2026-11-11 同步方案 #1：邀约标记改乘响应状态 z，邀约外 z=0 由下行保证，MATLAB 同款）
+                model.add_constr(
+                    z_cut[uid, t] <= avail_t[t],
+                    name=f"dr_cut_z_avail_{uid}_{t}"
+                ) # Math: 响应状态受邀约约束（MATLAB 同款）：\quad z^{cut}_{i,t}\le 邀约_{i,t}（未受邀小时 z=0，削减置零）
                 total_cost = total_cost + P_cut[uid, t] * dt * cst["cost_wan_yuan_per_wan_kwh"] # Math: 削减成本：\quad C^{cut}_{i, t}=P^{cut}_{i,t}⋅ Δ t ⋅ cost_{i}
 
                 total_cut_t[t] = total_cut_t[t] + P_cut[uid, t]
+
+            # 单次连续响应时长滑窗（2026-11-11 同步方案 #1，MATLAB 滑动窗口式）：任意连续 L+1 小时至少 1 小时不响应
+            L = int(cst["max_response_duration_h"] // dt) # L=floor(最大响应时长/步长)
+            if T > L:
+                for t in range(T - L):
+                    sum_z = 0.0
+                    for tau in range(t, t + L + 1):
+                        sum_z = sum_z + z_cut[uid, tau]
+                    model.add_constr(sum_z <= L, name=f"dr_cut_dur_{uid}_{t}") # Math: 最大响应时长约束（Word 2.6，MATLAB 滑动窗口式）：\quad \sum_{\tau=t}^{t+L} z^{cut}_{i,\tau} \le L（L=floor(MaxDuration_i/Δt)；不限邀约窗口内响应次数与累计时长，未受邀 z=0 故全时段滑窗与按邀约窗口划分等价）
 
 
             # —— 3.2.2. 单日可削减负荷功率相关的输入（日限额）、约束 ——

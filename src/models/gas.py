@@ -145,6 +145,7 @@ def build_gas(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
         # ── 3.3 构建年度固定运维成本：──
         fom = st["fom_wan_yuan_per_wan_kw_year"] * p_nom * T / 8760 # Math: 成本(2)：固定运维成本（按仿真时长折算，检修期间依然存在）\quad C^{FOM}_{i} = c^{FOM}_{i}\cdot P^{cap}_{i}\cdot T/8760（Word 原式无时间项为全年额，折算口径同煤电/MATLAB fixedCostScale）
+        total_cost = total_cost + fom # 2026-11-12 补：此前算而未加，目标恒少气电 FOM 段（coal.py 同位置有此行）
 
 
         for t in range(T):

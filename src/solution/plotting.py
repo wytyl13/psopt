@@ -8,7 +8,7 @@
 结果与输入概览绘图模块，图种与 MATLAB 绘图脚本一一对应
 （doc/matlab/plot_hainan_results.m 2026-11-11 版，即协作者「优化模型(3)」包）：
 - 00_设备堆叠_1、02_火电出力（逐台实际出力热图）、03_抽水蓄能（逐台出力+状态+SOC）、
-  04_独立储能、06_设备出力统计（电量/装机占比饼图+利用小时）、07_新能源消纳汇总、
+  04_独立储能、06_设备出力统计（电量占比饼图+利用小时/利用率柱图）、07_新能源消纳汇总、
   09_水电运行（含最大可提供热备用）、10_失负荷、13_需求响应实际作用、14_备用运行
   （含最大可提供备用红线）、15_氢储能、16_压缩空气储能、17_检修安排（五类）、
   17_煤电完整检修安排（甘特）、18_光热电站、19_新能源友好电站
@@ -664,44 +664,53 @@ class ResultsPlotter:
         return names, energy, capacity
 
     def plot_device_stats(self, out_dir: str) -> str:
-        """画 06_设备出力统计：电量占比饼图、装机占比饼图、等效利用小时 barh。"""
+        """画 06_设备出力统计：电量占比饼图（图例带百分比）+ 利用小时/利用率柱图。"""
         names, energy, capacity = self._device_stats_rows()
 
-        # 1. 三联图：两饼图 + 利用小时
-        fig, (ax_e, ax_c, ax_h) = plt.subplots(1, 3, figsize=(17.0, 6.5))
-        for ax, values, title in ((ax_e, energy, "电量占比（发电/放电量）"),
-                                  (ax_c, capacity, "装机占比")):
-            show = [i for i, v in enumerate(values) if v > 0]
-            if not show:
-                ax.text(0.5, 0.5, "无数据", ha="center", va="center")
-                ax.set_title(title)
-                continue
-            total = sum(values[i] for i in show)
-            pct = [100.0 * values[i] / total for i in show]
+        # 1. 左：电量占比饼图，图例条目「名称 xx.x%」（14 行明细口径）
+        fig, (ax_e, ax_h, ax_r) = plt.subplots(1, 3, figsize=(17.5, 6.8))
+        show = [i for i, v in enumerate(energy) if v > 0]
+        if not show:
+            ax_e.text(0.5, 0.5, "无数据", ha="center", va="center")
+        else:
+            total = sum(energy[i] for i in show)
+            pct = [100.0 * energy[i] / total for i in show]
             labels = [f"{names[i]} {p:.1f}%" if p >= 3 else "" for i, p in zip(show, pct)]
-            wedges, _ = ax.pie([values[i] for i in show], labels=labels,
-                               colors=[_DEVICE_COLORS[i] for i in show],
-                               startangle=90, counterclock=False,
-                               wedgeprops={"edgecolor": "w"})
-            ax.legend(wedges, [names[i] for i in show], loc="upper center",
-                      bbox_to_anchor=(0.5, 0.0), ncol=2, fontsize=7, frameon=False)
+            wedges, _ = ax_e.pie([energy[i] for i in show], labels=labels,
+                                 colors=[_DEVICE_COLORS[i] for i in show],
+                                 startangle=90, counterclock=False,
+                                 wedgeprops={"edgecolor": "w"})
+            ax_e.legend(wedges, [f"{names[i]} {p:.1f}%" for i, p in zip(show, pct)],
+                        loc="upper center", bbox_to_anchor=(0.5, 0.0), ncol=2,
+                        fontsize=7, frameon=False)
+        ax_e.set_title("电量占比（发电/放电量）")
+
+        # 2. 中/右：利用小时与利用率柱图，11 合并类目（火电=煤+气、风电=陆+海、
+        #    新型储能=独立储能；友好站净上网不进柱图，同 MATLAB）
+        groups = [("火电", (0, 1)), ("水电", (4,)), ("风电", (5, 6)), ("光伏", (7,)),
+                  ("核电", (3,)), ("生物质", (2,)), ("抽水蓄能", (10,)),
+                  ("新型储能", (11,)), ("光热", (8,)), ("氢储能", (12,)),
+                  ("压缩空气", (13,))]
+        hours = []
+        for _, idx in groups:
+            cap = sum(capacity[i] for i in idx)
+            hours.append(sum(energy[i] for i in idx) / cap if cap > 0 else 0.0)
+        rates = [h / self.T * 100.0 for h in hours]
+        cats = [g for g, _ in groups]
+        x = np.arange(len(cats))
+        for ax, vals, color, title, ylab in (
+                (ax_h, hours, (0.35, 0.55, 0.80), f"设备利用小时数 (h)（本次仿真{self.T}小时）", "小时 / h"),
+                (ax_r, rates, (0.30, 0.65, 0.52), "设备利用率 (%)", "利用率 / %")):
+            ax.bar(x, vals, color=color, width=0.62)
+            for xi, v in zip(x, vals):
+                if v > 0:
+                    ax.text(xi, v, f"{v:.1f}", ha="center", va="bottom", fontsize=8)
+            ax.set_xticks(x)
+            ax.set_xticklabels(cats, rotation=45, ha="right", fontsize=9)
+            ax.set_ylim(0, max(1.0, max(vals)) * 1.18)
+            ax.set_ylabel(ylab)
             ax.set_title(title)
-        hours = [e / c if c > 0 else 0.0 for e, c in zip(energy, capacity)]
-        y = np.arange(len(names))
-        ax_h.barh(y, hours, color=(0.30, 0.65, 0.52))
-        for i, h in enumerate(hours):
-            if h > 0:
-                ax_h.text(h, i, f" {h:.0f}", fontsize=8, va="center")
-        ax_h.set_yticks(y)
-        ax_h.set_yticklabels(names, fontsize=9)
-        ax_h.invert_yaxis()
-        ax_h.set_xlim(0, max(1.0, max(hours)) * 1.15)
-        ax_h.set_xlabel("等效利用小时 / h（= 电量 ÷ 装机）")
-        ax_h.set_title(f"设备利用小时数（本次仿真{self.T}小时）")
-        ax_h.grid(axis="x", alpha=0.12)
-        ax_h.set_axisbelow(True)
-        ax_h.spines["top"].set_visible(False)
-        ax_h.spines["right"].set_visible(False)
+            _style(ax)
         fig.suptitle(f"海南设备出力统计｜全部{self.T}小时（储能放电单列；友好站计净上网量）",
                      fontsize=13)
         fig.tight_layout()
@@ -719,44 +728,93 @@ class ResultsPlotter:
         return series
 
     def plot_renewable(self, out_dir: str) -> Optional[str]:
-        """画 07_新能源消纳：风/光（含友好站）可用-已利用-弃电逐时图与全周期利用率，下排陆海风拆分。"""
-        # 1. 四个面板：风电、光伏（均含友好站站内），陆风、海风（不含友好站）
-        on_farms = [f for f in self._farms("wind") if "海风" not in f["uid"]]
-        off_farms = [f for f in self._farms("wind") if "海风" in f["uid"]]
-        panels = []
-        for label, avail, curt in [
-            ("风电", self._avail_series("wind"),
-             self._sum("P_wind_curt", None) + self._sum("P_fr_wind_curt", None)),
-            ("光伏", self._avail_series("pv"),
-             self._sum("P_pv_curt", None) + self._sum("P_fr_pv_curt", None)),
-            ("陆上风电", self._avail_series("wind", on_farms),
-             self._sum("P_wind_curt", [f["uid"] for f in on_farms])),
-            ("海上风电", self._avail_series("wind", off_farms),
-             self._sum("P_wind_curt", [f["uid"] for f in off_farms])),
-        ]:
-            if avail.sum() > 0:
-                panels.append((label, avail, curt))
-        if not panels:
+        """画 07_新能源消纳汇总：装机与实际出力、逐时出力曲线、逐时消纳率、弃电原因构成。"""
+        # 1. 三资源口径：风/光含友好站站内（可用-弃电=实际），光热为电站实际出力
+        avail_w, avail_p = self._avail_series("wind"), self._avail_series("pv")
+        curt_w = self._sum("P_wind_curt", None) + self._sum("P_fr_wind_curt", None)
+        curt_p = self._sum("P_pv_curt", None) + self._sum("P_fr_pv_curt", None)
+        act_w, act_p = avail_w - curt_w, avail_p - curt_p
+        act_c = self._sum("P_csp", None)
+        cap_w = (sum(f["p_nom_wan_kw"] for f in self._farms("wind"))
+                 + sum(s["wind"]["p_nom_wan_kw"] for s in self._stations()))
+        cap_p = (sum(f["p_nom_wan_kw"] for f in self._farms("pv"))
+                 + sum(s["pv"]["p_nom_wan_kw"] for s in self._stations()))
+        cap_c = sum(u["p_nom_wan_kw"] for u in self._units("csp"))
+        if avail_w.sum() + avail_p.sum() + act_c.sum() <= 0:
             return None
+        res = [("风电", cap_w, act_w, avail_w, curt_w, (0.30, 0.66, 0.51)),
+               ("光伏", cap_p, act_p, avail_p, curt_p, (0.95, 0.73, 0.25)),
+               ("光热", cap_c, act_c, None, None, (0.89, 0.45, 0.23))]
 
-        # 2. 每面板画三线：可用（灰虚线）、已利用（绿实线）、弃电（橙半透明柱）
-        fig, axes = plt.subplots(2, 2, figsize=(16.0, 10.0))
-        x = np.arange(self.T)
-        for ax, (label, avail, curt) in zip(axes.flat, panels):
-            utilization = 100.0 * (1 - curt.sum() / avail.sum())
-            ax.plot(x, avail, "--", color="#8c919a", lw=1.5, label="可用功率")
-            ax.plot(x, avail - curt, "-", color="#2b927d", lw=1.7, label="已利用功率")
-            ax.bar(x, curt, width=0.6, color=(0.92, 0.57, 0.29), alpha=0.55, label="弃电功率")
-            _day_ticks(ax, self.dates, x)
-            ax.set_xlim(0.5, self.T + 0.5)
-            ax.set_ylabel("功率 / 万千瓦")
-            ax.set_title(f"{label}｜全周期利用率 {utilization:.2f}%")
-            ax.legend(loc="lower left", bbox_to_anchor=(0.0, 1.0), ncol=3,
+        # 2. 左上：装机容量与实际出力分组柱，x 类目标签第二行标利用小时
+        fig, ((ax_cap, ax_curve), (ax_rate, ax_curt)) = plt.subplots(
+            2, 2, figsize=(16.0, 10.0))
+        x3 = np.arange(len(res))
+        bw = 0.35
+        ax_cap.bar(x3 - bw / 2, [c for _, c, _, _, _, _ in res], bw,
+                   color="#5a6b7d", label="装机容量")
+        ax_cap.bar(x3 + bw / 2, [a.mean() for _, _, a, _, _, _ in res], bw,
+                   color="#2b927d", label="实际出力(平均)")
+        for xi, (_, c, a, _, _, _) in zip(x3, res):
+            ax_cap.text(xi - bw / 2, c, f"{c:.1f}", ha="center", va="bottom", fontsize=8)
+            ax_cap.text(xi + bw / 2, a.mean(), f"{a.mean():.1f}",
+                        ha="center", va="bottom", fontsize=8)
+        ax_cap.set_xticks(x3)
+        ax_cap.set_xticklabels(
+            [f"{n}\n利用小时 {a.sum() * self.dt / c:.1f}" if c > 0 else n
+             for n, c, a, _, _, _ in res], fontsize=9)
+        ax_cap.set_ylim(0, max(c for _, c, _, _, _, _ in res) * 1.18)
+        ax_cap.set_ylabel("功率 / 万千瓦")
+        ax_cap.set_title("装机容量与实际出力")
+        ax_cap.legend(loc="lower left", bbox_to_anchor=(0.0, 1.0), ncol=2,
                       fontsize=9, frameon=False)
-            _style(ax)
-        for ax in axes.flat[len(panels):]:
-            ax.set_visible(False)
-        fig.suptitle("海南新能源消纳｜上排风光合计含友好站，下排陆海风不含友好站", fontsize=13)
+        _style(ax_cap)
+
+        # 3. 右上：逐时出力曲线
+        x = np.arange(self.T)
+        for n, _, a, _, _, col in res:
+            ax_curve.plot(x, a, color=col, lw=1.5, label=n)
+        _day_ticks(ax_curve, self.dates, x)
+        ax_curve.set_xlim(0.5, self.T + 0.5)
+        ax_curve.set_ylabel("功率 / 万千瓦")
+        ax_curve.set_title("逐时出力曲线")
+        ax_curve.legend(loc="lower left", bbox_to_anchor=(0.0, 1.0), ncol=3,
+                        fontsize=9, frameon=False)
+        _style(ax_curve)
+
+        # 4. 左下：逐时消纳率（= 1 − 弃电/可用，可用为 0 的时刻断开）
+        for n, _, _, av, cu, col in res:
+            if av is None:
+                continue
+            rate = np.full(self.T, np.nan)
+            mask = av > 0
+            rate[mask] = 100.0 * (1.0 - cu[mask] / av[mask])
+            ax_rate.plot(x, rate, color=col, lw=1.4, label=n)
+        _day_ticks(ax_rate, self.dates, x)
+        ax_rate.set_xlim(0.5, self.T + 0.5)
+        ax_rate.set_ylabel("消纳率 / %")
+        ax_rate.set_title("逐时消纳率")
+        ax_rate.legend(loc="lower left", bbox_to_anchor=(0.0, 1.0), ncol=2,
+                       fontsize=9, frameon=False)
+        _style(ax_rate)
+
+        # 5. 右下：弃电原因构成（弃风/弃光电量与占可用比）
+        rows = [("弃风", curt_w.sum() * self.dt, avail_w.sum()),
+                ("弃光", curt_p.sum() * self.dt, avail_p.sum())]
+        y2 = np.arange(len(rows))
+        ax_curt.barh(y2, [e for _, e, _ in rows], height=0.5, color=(0.92, 0.57, 0.29))
+        for yi, (_, e, av) in zip(y2, rows):
+            share = 100.0 * e / av if av > 0 else 0.0
+            ax_curt.text(e, yi, f" {e:.1f}（{share:.2f}%）", va="center", fontsize=9)
+        ax_curt.set_yticks(y2)
+        ax_curt.set_yticklabels([n for n, _, _ in rows])
+        ax_curt.invert_yaxis()
+        ax_curt.set_xlim(0, max(1.0, max(e for _, e, _ in rows)) * 1.35)
+        ax_curt.set_xlabel("弃电量 / 万千瓦时")
+        ax_curt.set_title("弃电原因构成")
+        _style(ax_curt)
+
+        fig.suptitle("海南新能源消纳汇总｜风/光含友好站站内，光热为电站实际出力", fontsize=13)
         fig.tight_layout()
         return _save(fig, out_dir, "07_新能源消纳汇总")
 
@@ -1451,7 +1509,7 @@ class ResultsPlotter:
                 self._row("P_fr_out", uid).sum() * dt,
                 ann(wind, w_cap) + ann(pv, p_cap),
                 (wind["om_wan_yuan_per_wan_kw_year"] * w_cap
-                 + pv["om_wan_yuan_per_wan_kw_year"] * p_cap) * T / 8760 + capex * bat["om_ratio_per_year"],
+                 + pv["om_wan_yuan_per_wan_kw_year"] * p_cap + capex * bat["om_ratio_per_year"]) * T / 8760,
                 degrade * throughput, 0.0)
 
         # 抽水蓄能：仅固定运维

@@ -14,6 +14,7 @@ class SystemStatic(TypedDict):
     re_utilization_target: Optional[float]          # 新能源利用率目标（如 0.95）
     inter_export_penalty_wan_yuan_per_wan_kwh: Optional[float]  # 省间互济净送出惩罚单价（channels 非空时必填，2026-11-11 同步方案 #7a）
     discount_rate: Optional[float]                  # 折现率（仅 LCOE 统计用，2026-11-12 输入对齐）
+    reserve_week_peaks_wan_kw: Optional[Dict[str, List[float]]]  # 派生台账：省级逐时周峰值（完整自然周口径，loader 挂载非输入，2026-11-12 对齐 MATLAB L814-825）
 
 class SystemTimeseries(TypedDict):
     is_heating_t: List[int]                         # 供暖期标记（0/1），海南全0

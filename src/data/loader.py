@@ -9,6 +9,8 @@ import re
 from typing import Dict, Any
 import calendar
 
+from .reserve import annotate_reserve_week_peaks
+
 
 def expand_monthly_hydro(data: Dict[str, Any]) -> None:
     """水电机组月度出力曲线展开为逐小时：每月各小时取该月的值。"""
@@ -61,4 +63,5 @@ class DataLoader:
             raise ValueError(f"数据解析失败: {e}")
 
         expand_monthly_hydro(data)
+        annotate_reserve_week_peaks(data["system"], data["zones"])
         return data

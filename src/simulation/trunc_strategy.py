@@ -223,7 +223,7 @@ class TruncWindowStrategy:
         # ── 阶段 1：全周期松弛 LP 出下界与起始解（L1722-1736）──
         t0 = time.time()
         model.relax_integers()
-        st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=1；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
+        st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
         if st != "OPTIMAL":
             raise RuntimeError(f"全周期松弛 LP 状态 {st}，模式 B 无法开始（查求解日志）")
         lower = model.get_objval()
@@ -313,7 +313,7 @@ class TruncWindowStrategy:
         xr = np.round(x)
         model.set_bounds_bulk(int_vars, xr[is_int], xr[is_int])
         model.relax_integers()
-        st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=1；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
+        st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
         if st != "OPTIMAL":
             raise RuntimeError(f"固定状态全周期 LP 状态 {st}")
         x_final, final_obj = model.get_solution(), model.get_objval()
@@ -351,14 +351,14 @@ class TruncWindowStrategy:
                 model.set_bounds_bulk(int_vars, xn[is_int], xn[is_int])
                 model.set_bounds_bulk([column_vars[c] for c in shed_cols],
                                       lb[shed_cols], np.zeros(shed_cols.size))
-                st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=1；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
+                st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
                 if st == "OPTIMAL":
                     x_final, final_obj, repair_applied = model.get_solution(), model.get_objval(), True
                     print(f"[trunc] 修复后 LP 目标值 {final_obj:.2f}。")
                 else:
                     model.set_bounds_bulk([column_vars[c] for c in shed_cols],
                                           lb[shed_cols], ub[shed_cols])  # 撤修复上界，重解恢复 X 属性
-                    model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=1；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
+                    model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
                     print(f"[trunc] 修复后 LP 状态 {st}，保留修复前结果。")
             else:
                 print(f"[trunc] 局部零失负荷修正未成功（{rst}），快速结果仍有失负荷，需扩大窗口或用模式 A 核查。")

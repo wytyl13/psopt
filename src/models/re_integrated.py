@@ -65,7 +65,7 @@ def build_re_integrated(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             p_bat * bat["capex_power_wan_yuan_per_wan_kw"]
             + e_bat * bat["capex_energy_wan_yuan_per_wan_kwh"]
         )
-        total_cost = total_cost + capex * bat["om_ratio_per_year"]
+        total_cost = total_cost + capex * bat["om_ratio_per_year"] * T / 8760 # Math: 电池年运维按周期折算（MATLAB trunc L1561-1563 C_fr_FOM 四项同乘 fixedCostScale；2026-11-12 补，#6 落地时此行漏折算）
         degradation_cost = capex * bat["replacement_factor"] / (2 * e_bat * bat["cycle_life"])
 
         for t in range(T):

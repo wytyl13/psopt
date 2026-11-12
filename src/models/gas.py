@@ -72,8 +72,8 @@ def build_gas(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     # 2. 定义变量：
     # - 有功出力：P, (num_units*t,), continual
     # - 气电机组运行状态：u, (num_units*t,), binary
-    # - 机组启动状态：y_st, (num_units*t,), binary
-    # - 机组停机状态：y_sd, (num_units*t,), binary
+    # - 机组启动状态：y_st, (num_units*t,), continual [0,1]（本性二值，最优解自动取整，见定义处注释）
+    # - 机组停机状态：y_sd, (num_units*t,), continual [0,1]（同上）
     # - 气电热备用：R_hot, (num_units*t,), continual
     # - 气电冷备用：R_cold, (num_units*t,), continual
     # - 周期前初态：u_init / P_init, (num_units,), continual
@@ -81,8 +81,15 @@ def build_gas(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
     P = model.add_var("P_gas", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=float('inf'), vtype='C')
     u = model.add_var("u_gas", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=1.0, vtype='B')
-    y_st = model.add_var("y_st_gas", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=1.0, vtype='B')
-    y_sd = model.add_var("y_sd_gas", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=1.0, vtype='B')
+    # 启停指示为什么本性二值却声明为连续（MATLAB trunc 脚本 L866-871 同口径，省 19×2×8760 个二元）：
+    # u 是二值，启停逻辑等式 Δu=y_st−y_sd 与 [0,1] 边界一起把开停时刻钉死——启动(Δu=1)时
+    # y_st=1+y_sd≥1 而 y_st≤1，只能 y_st=1,y_sd=0；停机(Δu=−1)对称钉死 y_sd=1,y_st=0。
+    # 唯一有自由度的是 u 不动的时段（y_st=y_sd=y∈[0,0.5]），但 y>0 在全部用法里只有两种效果：
+    # 更贵（启停成本 c·y，c≥0）、更紧（最小启停右端 T·y、互斥 y_st+y_sd≤1），没有一处放松约束，
+    # 所以最优解必取 0，全程 0/1，可行域与最优值同二元版完全一致，分支只在 u 上。
+    # 等价性前提是启停成本非负，负值由下方守卫报错拦截。
+    y_st = model.add_var("y_st_gas", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=1.0, vtype='C')
+    y_sd = model.add_var("y_sd_gas", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=1.0, vtype='C')
     R_hot = model.add_var("R_hot_gas", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=float('inf'), vtype='C')
     R_cold = model.add_var("R_cold_gas", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=float('inf'), vtype='C')
 
@@ -113,6 +120,8 @@ def build_gas(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         min_down_h = st["min_down_h"]
         startup_cost = st["startup_cost_wan_yuan"]
         shutdown_cost = st["shutdown_cost_wan_yuan"]
+        if startup_cost < 0 or shutdown_cost < 0: # y_st/y_sd 连续化等价性依赖成本非负（见变量定义处注释）
+            raise ValueError(f"{uid}: 启停成本为负（st={startup_cost}, sd={shutdown_cost}），y_st/y_sd 须改回二元，人工裁决")
         heating_unit = st["heating_unit"] # 供热机组标志（=1 全年强制开机，区别于煤电的供暖期开机）
         maintenance_t = ts["maintenance_t"] # 外生计划检修曲线（1=检修停机，Word (2)：已知输入非决策变量）
         # mode = st.get("mode") # 已不读（2026-11-10：供暖判定改 heating_unit，mode 键保留作资源属性）

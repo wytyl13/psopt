@@ -36,7 +36,7 @@
 | data                   | 是   | 后端全量数据（psopt JSON 解析结果，结构与 examples 数据同构）                          |
 | params                 | 否   | 整段可省，各字段也可只传部分                                                           |
 | params.horizon         | 否   | 求解时域（小时），默认 8760                                                            |
-| params.mode            | 否   | 求解模式`annual` / `trunc`，默认 annual（trunc 仅支持 gurobi，服务端不做断点续算） |
+| params.mode            | 否   | 求解模式`annual` / `trunc`，默认 annual（两模式均支持 gurobi/copt 后端）              |
 | params.window_size     | 否   | 滚动窗口长度，默认 336（仅 mode=annual）                                               |
 | params.step_size       | 否   | 滚动步长，默认 168（仅 mode=annual）                                                   |
 | params.mip_gap         | 否   | MILP 相对容差，默认 0.05（仅 mode=annual）                                             |

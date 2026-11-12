@@ -123,9 +123,8 @@ python main.py
 python scripts/run_full.py --mode solve --horizon 336 --win 336 --step 168 --mip-gap 0.05 --solver gurobi   # 模式 A：五阶段求解，每窗解全年（首次建议短跑验证）
 python scripts/run_full.py --mode solve --horizon 720 --win 336 --step 168 --mip-gap 0.05 --solver gurobi
 python scripts/run_full.py --mode solve                                     # 模式 A 全年 8760，耗时长
-python scripts/run_full.py --mode trunc --horizon 8760                      # 模式 B：截断窗口求解，全年 8760 用，断点可续
+python scripts/run_full.py --mode trunc --horizon 8760                      # 模式 B：截断窗口求解，全年 8760 用
 python scripts/run_full.py --mode trunc --horizon 8760 --trunc-win 72 --trunc-step 48 --trunc-lookahead 72 --trunc-back 24 --trunc-gap 0.015 --trunc-repair 12   # 可选：窗口参数（此即默认值）
-python scripts/run_full.py --mode trunc --horizon 8760 --no-resume          # 可选：忽略断点从头算（断点在 checkpoints/trunc_{T}h.npz）
 python scripts/run_full.py --mode lp --horizon 720                          # 导出 LP 文件
 python scripts/run_full.py --mode solve --mip-gap 0.01 --solver copt        # 可选：MILP 容差（默认 0.05）、求解器（默认 gurobi；trunc 仅支持 gurobi）
 ```

@@ -56,9 +56,11 @@ class GurobiAdapter(BaseSolver):
         self.env.start()
         self.model = gp.Model(env=self.env)
 
+
     def set_param(self, key: str, value: Any) -> None:
         """设置 Gurobi 参数（如 LogToConsole、TimeLimit、MIPGap）。"""
         self.model.setParam(key, value)
+
 
     def get_num_vars(self) -> int:
         """返回当前模型变量总数。
@@ -344,3 +346,60 @@ class GurobiAdapter(BaseSolver):
             None
         """
         self.model.setAttr("VType", vars, list(vtypes))
+
+
+    def solve_submatrix(self, sub: Dict[str, Any], budget: float, gap: float, tag: str):
+        """建 gurobipy 子模型并求解（参数照 MATLAB quickParams L1691-1693）。
+
+        Args:
+            sub (Dict[str, Any]): 截断子模型各分量（A/rhs/sense/obj/lb/ub/vt/start）。
+            budget (float): WorkLimit 预算（work 单位）。
+            gap (float): 窗口子模型允许的 MIPGap。
+            tag (str): 模型名（日志定位用）。
+
+        Returns:
+            tuple: (自由列取值 ndarray 或 None, mipgap 或 None, 状态字符串)。
+        """
+        m = gp.Model(f"trunc_{tag}")
+        m.setParam("OutputFlag", 0)
+        m.setParam("WorkLimit", float(budget))
+        m.setParam("MIPGap", gap)
+        m.setParam("MIPFocus", 1)
+        m.setParam("Heuristics", 0.2)
+        m.setParam("DualReductions", 0)
+        y = m.addMVar(int(sub["lb"].size), lb=sub["lb"], ub=sub["ub"])
+        int_cols = np.isin(sub["vt"], ["B", "I"])
+        if int_cols.any():
+            m.setAttr("VType", y[int_cols].tolist(), ["B"] * int(int_cols.sum()))
+        m.setObjective(sub["obj"] @ y, GRB.MINIMIZE)
+        m.addMConstr(sub["A"], y, sub["sense"], sub["rhs"])
+        y.Start = sub["start"]
+        m.optimize()
+        status = {GRB.OPTIMAL: "OPTIMAL", GRB.INFEASIBLE: "INFEASIBLE",
+                  GRB.INF_OR_UNBD: "INF_OR_UNBD", GRB.TIME_LIMIT: "TIME_LIMIT"}.get(m.Status, "UNKNOWN")
+        if m.SolCount == 0:
+            return None, None, f"{status}/WORK_LIMIT"
+        gap = None
+        try:
+            gap = float(m.MIPGap)
+        except (AttributeError, gp.GurobiError):
+            pass
+        return np.array(y.X), gap, status
+
+
+    def get_work(self) -> float:
+        """返回上次 optimize 的 Gurobi 工作量（work 单位），供预算自适应。
+
+        Returns:
+            float: 工作量。
+        """
+        return float(self.model.Work)
+
+
+    def has_solution(self) -> bool:
+        """当前模型是否持有可行解（超时/中断后判断有无 incumbent）。
+
+        Returns:
+            bool: SolCount > 0。
+        """
+        return self.model.SolCount > 0

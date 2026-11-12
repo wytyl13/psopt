@@ -70,6 +70,10 @@ class FiveStageStrategy:
         # 用于存储阶段2、3、4的结果（因为存储的是浮点数，所以直接使用矩阵存储）
         self.u_solution = np.full((row, total_periods), np.nan)
 
+        # 阶段耗时（秒，键 "阶段1"~"阶段5"）与最终成本：run() 结束时填，供 run_full 写 meta.json
+        self.stage_times: Dict[str, float] = {}
+        self.final_cost = None
+
 
     def run(self) -> None:
         """执行完整的 5 阶段流程。
@@ -78,22 +82,33 @@ class FiveStageStrategy:
             None
         """
         logger.info("========== 开始 5 阶段求解 ==========")
-        
+
         # 1. 全年 LP 体检，确认模型可行
+        t0 = time.time()
         self.stage1_lp_check()
-        
+        self.stage_times["阶段1_LP体检"] = round(time.time() - t0, 1)
+
         # 2. 滚动 MILP，生成全年启停框架
+        t0 = time.time()
         self.stage2_rolling_milp()
+        self.stage_times["阶段2_滚动MILP"] = round(time.time() - t0, 1)
 
         # 3. 固定启停，求解全年 LP
+        t0 = time.time()
         self.stage3_annual_lp()
+        self.stage_times["阶段3_全年LP"] = round(time.time() - t0, 1)
 
         # 4. 热点时段局部 MILP 微调
+        t0 = time.time()
         self.stage4_hotspot_milp()
+        self.stage_times["阶段4_热点微调"] = round(time.time() - t0, 1)
 
         # 5. 最终全年 LP
+        t0 = time.time()
         self.stage5_final_lp()
+        self.stage_times["阶段5_最终LP"] = round(time.time() - t0, 1)
 
+        self.final_cost = self.model.get_objval()
         logger.info("========== 5 阶段求解完成 ==========")
 
 

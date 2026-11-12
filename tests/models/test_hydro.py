@@ -94,7 +94,7 @@ def test_hydro_ror_without_average_output(empty_model, mini_system_data):
         "uid": "H1",
         "type": "ror",
         "p_nom_wan_kw": 10.0,
-        "static": {},
+        "static": {"fom_wan_yuan_per_wan_kw_year": 1.0},
         "timeseries": {
             "forced_output_wan_kw_t": [1.0, 1.0, 1.0],
             "expected_output_wan_kw_t": [3.0, 4.0, 5.0],

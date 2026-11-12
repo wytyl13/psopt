@@ -113,14 +113,9 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
         FiveStageStrategy(model, total_periods=horizon, window_size=window_size,
                           step_size=step_size).run()
     elif mode == "trunc":
-        if solver != "gurobi":
-            raise ValueError("mode='trunc' 截断窗口求解模式暂只支持 gurobi 后端")
-        # resume 定死 False：服务端任务一次性求解，断点文件按 horizon 共享，
-        # 多任务读写会互相覆盖；断点续算走 CLI run_full.py
         TruncWindowStrategy(model, window_hours=trunc_win, step_hours=trunc_step,
                             lookahead_hours=trunc_lookahead, back_hours=trunc_back,
-                            window_gap=trunc_gap, repair_radius=trunc_repair,
-                            resume=False).run()
+                            window_gap=trunc_gap, repair_radius=trunc_repair).run()
     else:
         raise ValueError(f"未知求解模式: {mode}")
 

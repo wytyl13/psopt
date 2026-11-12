@@ -14,23 +14,23 @@
 用法：
   python scripts/run_full.py --mode lp --horizon 720                    （导出 LP 后退出）
   python scripts/run_full.py --mode solve --horizon 720 --win 336 --step 168
-  python scripts/run_full.py --mode trunc --horizon 8760                （模式 B，断点可续）
+  python scripts/run_full.py --mode trunc --horizon 8760                （模式 B）
   python scripts/run_full.py                                            （默认 solve 全年 8760，耗时长）
 
 参数：
   --horizon  求解时域小时数，默认 8760；短于全年时时序截断、供暖日历保留全年
-  --solver   gurobi（默认）/ copt；trunc 仅支持 gurobi
+  --solver   gurobi（默认）/ copt
   solve 模式：--win 滚动窗口长（默认 336）、--step 滚动步长（默认 168）、
               --mip-gap MILP 相对容差（默认 0.05）
   trunc 模式：--trunc-win/--trunc-step/--trunc-lookahead/--trunc-back
               （默认 72/48/72/24，即 MATLAB trunc 口径）、--trunc-gap 窗口 MIPGap（默认 0.015）、
-              --trunc-repair 切负荷修复半径小时（默认 12）、--no-resume 忽略断点从头算
-  trunc 断点写 checkpoints/trunc_{T}h.npz；输入或参数变了签名不匹配，自动从头算
+              --trunc-repair 切负荷修复半径小时（默认 12）
   求解器日志不打印终端，实时写入 output/solve_*.log（COPT 终端无法静默）
 """
 
 import argparse
 import csv
+import json
 import logging
 import os
 import sys
@@ -130,11 +130,12 @@ def main():
     """解析命令行参数，lp 模式导出 LP 后退出，solve 模式过 5 阶段求解。
 
     参数（全部 -- 可选）：--mode（lp/solve/trunc，默认 solve）、--horizon（默认 8760）、
-    --solver（gurobi/copt，默认 gurobi；trunc 仅支持 gurobi）；
+    --solver（gurobi/copt，默认 gurobi；窗口预算单位 Gurobi=work、COPT=秒）；
     solve 模式 --win/--step（默认 336/168）、--mip-gap（默认 0.05）；
     trunc 模式 --trunc-win/--trunc-step/--trunc-lookahead/--trunc-back（默认 72/48/72/24）、
-    --trunc-gap（默认 0.015）、--trunc-repair（默认 12）、--no-resume。
-    求解器日志实时写 log 文件，不打印终端（COPT 例外，终端无法静默）。
+    --trunc-gap（默认 0.015）、--trunc-repair（默认 12）。
+    solve/trunc 输出（log/csv/平衡表/meta.json）归档到 output/exp/{模式}_{求解器}_{周期}h/{开跑时刻}/；
+    lp 模式写 output/ 根。求解器日志实时写 log 文件，不打印终端（COPT 例外，终端无法静默）。
 
     Returns:
         None
@@ -155,8 +156,7 @@ def main():
                    help="trunc：回看小时数（已定小时连续量仍可调），默认 24")
     p.add_argument("--trunc-gap", type=float, default=0.015, help="trunc：窗口子模型 MIPGap，默认 0.015")
     p.add_argument("--trunc-repair", type=int, default=12,
-                   help="trunc：切负荷局部修复半径（小时），默认 12")
-    p.add_argument("--no-resume", action="store_true", help="trunc：忽略断点从头算")
+                   help="trunc：切负荷修复半径（小时），默认 12")
     args = p.parse_args()
     t0 = time.time()
 
@@ -164,8 +164,16 @@ def main():
         print(f"trunc: window_gap = {args.trunc_gap} （窗口子模型 MIPGap）")
     else:
         print(f"mip_gap = {args.mip_gap}")
-    os.makedirs("output", exist_ok=True)
-    log_path = f"output/solve_{args.horizon}_{args.solver}_{datetime.datetime.now():%Y%m%d_%H%M%S}.log"
+    # 试验归档：solve/trunc 结果按条件归到 output/exp/{模式}_{求解器}_{周期}h/{开跑时刻}/
+    # 每次跑一个子目录，全部产物（含 meta.json、figures）互不覆盖；
+    # lp 模式仍写 output/ 根（full_{horizon}.lp 是 LP 比对用固定路径）
+    if args.mode == "lp":
+        out_dir = "output"
+    else:
+        mode_name = "annual" if args.mode == "solve" else "trunc"
+        out_dir = f"output/exp/{mode_name}_{args.solver}_{args.horizon}h/{datetime.datetime.now():%Y%m%d_%H%M%S}"
+        os.makedirs(out_dir, exist_ok=True)
+    log_path = f"{out_dir}/solve_{args.horizon}_{args.solver}_{datetime.datetime.now():%Y%m%d_%H%M%S}.log"
     # 日志参数经 adapter 在 env 级设置（start 前无终端回显）；终端不打求解器日志
     model, raw = build_full_model(args.horizon,
                                 log_file=None if args.mode == "lp" else log_path,
@@ -193,13 +201,15 @@ def main():
                         handlers=[logging.StreamHandler(),
                                   logging.FileHandler(log_path, encoding="utf-8")])
     if args.mode == "trunc":
-        TruncWindowStrategy(model, window_hours=args.trunc_win, step_hours=args.trunc_step,
-                            lookahead_hours=args.trunc_lookahead, back_hours=args.trunc_back,
-                            window_gap=args.trunc_gap, repair_radius=args.trunc_repair,
-                            resume=not args.no_resume).run()
+        strategy = TruncWindowStrategy(model, window_hours=args.trunc_win, step_hours=args.trunc_step,
+                                       lookahead_hours=args.trunc_lookahead, back_hours=args.trunc_back,
+                                       window_gap=args.trunc_gap, repair_radius=args.trunc_repair)
+        trunc_result = strategy.run()
     else:
-        FiveStageStrategy(model, total_periods=args.horizon,
-                          window_size=args.win, step_size=args.step).run()
+        strategy = FiveStageStrategy(model, total_periods=args.horizon,
+                                     window_size=args.win, step_size=args.step)
+        strategy.run()
+        trunc_result = None
 
     # 求解结果全量提取并保存为单个 CSV 长表（变量组/设备/时段/段/取值），供 reporter/validator 取数
     # 第 4 列「段」承接键宽 3 的变量组（煤耗折线 delta_coal 键 (uid,t,段)），其余行留空
@@ -220,6 +230,29 @@ def main():
     # 电力平衡表（doc/电力平衡表.xlsx 模板格式）
     Reporter(sol, raw).export_balance_table(log_path.replace(".log", "_平衡表.xlsx"))
     print(f"平衡表已保存: {log_path.replace('.log', '_平衡表.xlsx')}")
+
+    # meta.json：本条件机读档案（run_benchmark 汇总用；失败时不写，由驱动方记 FAILED）
+    meta = {
+        "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
+        "mode": "annual" if args.mode == "solve" else args.mode,
+        "solver": args.solver,
+        "horizon": args.horizon,
+        "gap": args.trunc_gap if args.mode == "trunc" else args.mip_gap,
+        "window": ({"trunc_win": args.trunc_win, "trunc_step": args.trunc_step,
+                    "trunc_lookahead": args.trunc_lookahead, "trunc_back": args.trunc_back,
+                    "trunc_repair": args.trunc_repair} if args.mode == "trunc"
+                   else {"win": args.win, "step": args.step}),
+        "num_vars": model.num_vars, "num_bin": n_bin, "num_constrs": model.num_constrs,
+        "stage_times": strategy.stage_times,
+        "final_cost": strategy.final_cost,
+        "gap_bound": trunc_result["gap_bound"] if trunc_result else None,
+        "repair_applied": trunc_result["repair_applied"] if trunc_result else None,
+        "total_time": round(time.time() - t0, 1),
+        "status": "SUCCESS",
+        "log": os.path.basename(log_path), "csv": os.path.basename(sol_path),
+    }
+    with open(f"{out_dir}/meta.json", "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
     print(f"总耗时 {time.time() - t0:.1f}s")
 
 

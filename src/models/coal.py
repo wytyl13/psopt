@@ -71,8 +71,8 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     # 2. 定义变量：
     # - 有功出力：P, (num_units*t,), continual
     # - 煤电机组运行状态：u, (num_units*t,), binary
-    # - 机组启动状态：y_st, (num_units*t,), binary
-    # - 机组停机状态：y_sd, (num_units*t,), binary
+    # - 机组启动状态：y_st, (num_units*t,), continual [0,1]（本性二值，最优解自动取整，见定义处注释）
+    # - 机组停机状态：y_sd, (num_units*t,), continual [0,1]（同上）
     # - 煤电热备用：R_hot, (num_units*t,), continual
     # - 煤电冷备用：R_cold, (num_units*t,), continual
     # - 检修状态：m_coal, (num_units*t,), continual [0,1]（由 v 求和结构定整）
@@ -81,8 +81,15 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
     P = model.add_var("P_coal", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=float('inf'), vtype='C') # P: 实际有功出力 (万千瓦) {('西南电厂_#1', 9): Var(P_coal_西南电厂_#1_9)}
     u = model.add_var("u_coal", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=1.0, vtype='B')
-    y_st = model.add_var("y_st_coal", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=1.0, vtype='B')
-    y_sd = model.add_var("y_sd_coal", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=1.0, vtype='B')
+    # 启停指示为什么本性二值却声明为连续（MATLAB trunc 脚本 L866-871 同口径，省 12×2×8760 个二元）：
+    # u 是二值，启停逻辑等式 Δu=y_st−y_sd 与 [0,1] 边界一起把开停时刻钉死——启动(Δu=1)时
+    # y_st=1+y_sd≥1 而 y_st≤1，只能 y_st=1,y_sd=0；停机(Δu=−1)对称钉死 y_sd=1,y_st=0。
+    # 唯一有自由度的是 u 不动的时段（y_st=y_sd=y∈[0,0.5]），但 y>0 在全部用法里只有两种效果：
+    # 更贵（启停成本 c·y，c≥0）、更紧（最小启停右端 T·y、互斥 y_st+y_sd≤1），没有一处放松约束，
+    # 所以最优解必取 0，全程 0/1，可行域与最优值同二元版完全一致，分支只在 u 上。
+    # 等价性前提是启停成本非负，负值由下方守卫报错拦截。
+    y_st = model.add_var("y_st_coal", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=1.0, vtype='C')
+    y_sd = model.add_var("y_sd_coal", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=1.0, vtype='C')
     R_hot = model.add_var("R_hot_coal", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0, ub=float('inf'), vtype='C')
     R_cold = model.add_var("R_cold_coal", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=float('inf'), vtype='C')
 
@@ -123,6 +130,8 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         min_down_h = st["min_down_h"]
         startup_cost = st["startup_cost_wan_yuan"]
         shutdown_cost = st["shutdown_cost_wan_yuan"]
+        if startup_cost < 0 or shutdown_cost < 0: # y_st/y_sd 连续化等价性依赖成本非负（见变量定义处注释）
+            raise ValueError(f"{uid}: 启停成本为负（st={startup_cost}, sd={shutdown_cost}），y_st/y_sd 须改回二元，人工裁决")
         heating_unit = st["heating_unit"] # 供暖期机组标志
         maintenance_day = st["maintenance_day"] # 检修天数
         

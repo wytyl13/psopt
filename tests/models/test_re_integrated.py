@@ -64,7 +64,9 @@ def test_re_integrated_validator_and_build(empty_model, mini_system_data):
     initial = empty_model.get_var("E_fr_es_initial")[("FR1",)]._solver_object
     assert gm.getCoeff(gm.getConstrByName("fr_soc_bal_FR1_0"), initial) == pytest.approx(-0.99)
     assert gm.getCoeff(gm.getConstrByName("fr_soc_final_FR1"), initial) == pytest.approx(-1.0)
-    assert gm.ObjCon == pytest.approx(40.0)
+    # 目标常数 = 电池年运维 (100×2+50×4)×0.02=8 + 风/光固定运维 ×T/8760（2026-11-11 同步方案 #6 折算口径）
+    T = data["system"]["periods"]
+    assert gm.ObjCon == pytest.approx(8.0 + (2.0 * 10.0 + 1.5 * 8.0) * T / 8760)
     assert empty_model.get_var("P_fr_wind_curt")[("FR1", 0)]._solver_object.Obj == pytest.approx(0.1)
     assert empty_model.get_var("P_fr_es_c")[("FR1", 0)]._solver_object.Obj == pytest.approx(0.025)
 

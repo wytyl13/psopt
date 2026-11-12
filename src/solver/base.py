@@ -200,7 +200,7 @@ class BaseSolver(ABC):
         """
         pass
 
-    # ── 截断窗口求解模式专用接口（非抽象：截断模式暂只支持 Gurobi，COPT 后补）──
+    # ── 截断窗口求解模式专用接口（非抽象：新后端须补齐本节方法）──
 
     def get_matrix(self) -> Dict[str, Any]:
         """导出求解矩阵 A/rhs/sense/lb/ub/vtype/obj/obj_offset/var_names（列序=addVar 顺序）。
@@ -208,7 +208,7 @@ class BaseSolver(ABC):
         Returns:
             Dict[str, Any]: 求解矩阵各分量（详见 GurobiAdapter.get_matrix）。
         """
-        raise NotImplementedError("截断窗口求解模式暂只支持 Gurobi 后端")
+        raise NotImplementedError(f"{type(self).__name__} 未实现 get_matrix")
 
     def get_solution(self) -> np.ndarray:
         """批量取当前解向量（与 get_matrix 列序对齐）。
@@ -216,7 +216,7 @@ class BaseSolver(ABC):
         Returns:
             np.ndarray: (n,) 全部变量取值。
         """
-        raise NotImplementedError("截断窗口求解模式暂只支持 Gurobi 后端")
+        raise NotImplementedError(f"{type(self).__name__} 未实现 get_solution")
 
     def set_bounds_bulk(self, vars: list, lbs: list, ubs: list) -> None:
         """批量修改变量上下界。
@@ -229,7 +229,7 @@ class BaseSolver(ABC):
         Returns:
             None
         """
-        raise NotImplementedError("截断窗口求解模式暂只支持 Gurobi 后端")
+        raise NotImplementedError(f"{type(self).__name__} 未实现 set_bounds_bulk")
 
     def set_vtype_bulk(self, vars: list, vtypes: list) -> None:
         """批量修改变量类型。
@@ -241,4 +241,36 @@ class BaseSolver(ABC):
         Returns:
             None
         """
-        raise NotImplementedError("截断窗口求解模式暂只支持 Gurobi 后端")
+        raise NotImplementedError(f"{type(self).__name__} 未实现 set_vtype_bulk")
+
+    def solve_submatrix(self, sub: Dict[str, Any], budget: float, gap: float, tag: str):
+        """从矩阵视图新建底层子模型并求解（截断窗口的窗口子模型）。
+
+        预算单位按求解器而定（Gurobi=work 单位，COPT=秒），同一数值直接传递。
+
+        Args:
+            sub (Dict[str, Any]): 截断子模型各分量（A/rhs/sense/obj/lb/ub/vt/start）。
+            budget (float): 求解预算（超时即停）。
+            gap (float): 窗口子模型允许的 MIPGap。
+            tag (str): 模型名（日志定位用）。
+
+        Returns:
+            tuple: (自由列取值 ndarray 或 None, mipgap 或 None, 状态字符串)。
+        """
+        raise NotImplementedError(f"{type(self).__name__} 未实现 solve_submatrix")
+
+    def get_work(self) -> float:
+        """返回上次 solve 的求解代价（Gurobi=work 单位，COPT=秒），供预算自适应。
+
+        Returns:
+            float: 求解代价。
+        """
+        raise NotImplementedError(f"{type(self).__name__} 未实现 get_work")
+
+    def has_solution(self) -> bool:
+        """当前模型是否持有可行解（超时/中断后判断有无 incumbent）。
+
+        Returns:
+            bool: 有解 True。
+        """
+        raise NotImplementedError(f"{type(self).__name__} 未实现 has_solution")

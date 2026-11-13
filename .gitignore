@@ -4,7 +4,7 @@
 *.txt
 *.json
 *.csv
-!example/求解模式窗口示意.png
+!examples/求解模式窗口示意.png
 !requirement.txt
 !examples/psopt_data_1030_已填充_标注版(1).json
 

@@ -72,7 +72,7 @@ python scripts/run_full.py --mode lp --horizon 720                          # �
 
 ```bash
 # API 服务（接口格式见 API.md，冻结）：创建任务 / 查状态 / 取结果 / 检修计划
-python run_server.py
+python run_server.py --host 0.0.0.0 --port 9995
 # 例：POST /api/optimize  body 含 horizon、mode（annual/trunc）、trunc 参数
 #     POST /api/maintenance/plan  火电年度检修计划（两阶段求解）
 

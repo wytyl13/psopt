@@ -111,7 +111,7 @@ class Model:
         rhs_solver = constr.rhs._solver_object
         
         self.solver.add_constr(lhs_solver, constr.sense, rhs_solver, name)
-        self._constrs.append(constr)
+        # self._constrs.append(constr)  # 2026-11-13 注释：全库无读取方（计数走 num_constrs/求解器），520 万条 Constr+Expr 壳驻留约 GB 级；恢复登记时取消注释
 
 
     def set_objective(self, expr: Expr, sense: str = "minimize") -> None:

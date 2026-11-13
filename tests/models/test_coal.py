@@ -21,4 +21,4 @@ def test_build_coal(empty_model, mini_system_data):
     assert len(empty_model.get_var("u_init_coal")) == n
 
     # 验证约束是否添加成功
-    assert len(empty_model._constrs) > 0
+    assert empty_model.num_constrs > 0

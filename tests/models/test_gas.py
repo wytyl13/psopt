@@ -16,4 +16,4 @@ def test_build_gas(empty_model, mini_system_data):
     P_gas = empty_model.get_var("P_gas")
     assert len(P_gas) == n * 24 # 19 台 × 24 时段
     assert len(empty_model.get_var("u_init_gas")) == n # 初态决策变量每台 1 个
-    assert len(empty_model._constrs) > 0
+    assert empty_model.num_constrs > 0

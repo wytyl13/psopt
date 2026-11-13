@@ -287,6 +287,6 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
                     sum_1_minus_u = sum_1_minus_u + (1 - u[uid, tau])
                 model.add_constr(sum_1_minus_u >= (T - t) * y_sd[uid, t], name=f"coal_min_down_{uid}_{t}") # Math: 约束11*：最小连续停机时间尾端截断（同约束10*）\quad \sum_{\tau=t}^{T-1} (1-u_{i,\tau}) \ge (T-t) \cdot y^{sd}_{i,t}
     
-    model._coal_rate = coal_rate # 折线煤耗（吨标煤/h）传给 system.py 碳帽（已经不添加碳排放上限约束）
+    # model._coal_rate = coal_rate # 折线煤耗（吨标煤/h）传给 system.py 碳帽——2026-11-13 注释：唯一读取方 system.py 碳帽死代码已一并注释，恢复碳帽时两处同时取消
 
     return total_cost

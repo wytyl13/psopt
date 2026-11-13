@@ -51,23 +51,25 @@ def build_system_constraints(model: Model, sys_data: dict, all_zones_data: dict)
     total_co2_expr = 0.0
     co2_cap = sys_st.get("co2_emission_cap_t", None)
     
-    for zone in all_zones_data.get("zones", []):
-        # 煤电排放：折线煤耗×每吨标煤CO₂因子（MATLAB CO2_th 同口径，煤耗折线由 coal.py 挂 model._coal_rate）
-        # 煤电模块未建（单模块测试等场景）时无折线煤耗，跳过该段
-        coal_rate = getattr(model, "_coal_rate", None)
-        if coal_rate is not None:
-            for unit in zone.get("coal", {}).get("units", []):
-                factor = unit["static"]["co2_factor_t_per_t_coal"]
-                for t in range(T):
-                    total_co2_expr = total_co2_expr + coal_rate[unit["uid"], t] * dt * factor
-
-        # 气电排放（气电模块未建时无 P_gas 变量组，跳过该段）
-        P_gas = model.get_var("P_gas") if "P_gas" in model._vars else None
-        if P_gas is not None:
-            for unit in zone.get("gas", {}).get("units", []):
-                factor = unit["static"].get("co2_factor_t_per_wan_kwh", 0.0)
-                for t in range(T):
-                    total_co2_expr = total_co2_expr + P_gas[unit["uid"], t] * dt * factor
+    # 2026-11-13 注释：碳帽停用期间以下累加从未进模型（31 台 × 8760 ≈ 27 万次链式加法白做）；
+    # 恢复碳帽时与下方约束行一并取消注释（配套恢复 coal.py 的 model._coal_rate 挂载）
+    # for zone in all_zones_data.get("zones", []):
+    #     # 煤电排放：折线煤耗×每吨标煤CO₂因子（MATLAB CO2_th 同口径，煤耗折线由 coal.py 挂 model._coal_rate）
+    #     # 煤电模块未建（单模块测试等场景）时无折线煤耗，跳过该段
+    #     coal_rate = getattr(model, "_coal_rate", None)
+    #     if coal_rate is not None:
+    #         for unit in zone.get("coal", {}).get("units", []):
+    #             factor = unit["static"]["co2_factor_t_per_t_coal"]
+    #             for t in range(T):
+    #                 total_co2_expr = total_co2_expr + coal_rate[unit["uid"], t] * dt * factor
+    #
+    #     # 气电排放（气电模块未建时无 P_gas 变量组，跳过该段）
+    #     P_gas = model.get_var("P_gas") if "P_gas" in model._vars else None
+    #     if P_gas is not None:
+    #         for unit in zone.get("gas", {}).get("units", []):
+    #             factor = unit["static"].get("co2_factor_t_per_wan_kwh", 0.0)
+    #             for t in range(T):
+    #                 total_co2_expr = total_co2_expr + P_gas[unit["uid"], t] * dt * factor
 
     # 碳帽暂不激活（2026-11-10 用户定）：上方排放表达式保留备查，恢复时取消下行注释
     # if co2_cap is not None:

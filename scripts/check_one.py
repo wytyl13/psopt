@@ -151,28 +151,35 @@ EXPECTED_CONSTRS = {
         "bat_soc_min": 25, "bat_soc_max": 25, "bat_soc_bal": 24, "bat_soc_final": 1,
         "bat_hot_power": 24, "bat_hot_energy": 24,
     },
-    # 储能全家桶 1530 = 电池 171 + 压空 195 + 氢 267 + 抽蓄 897；
-    # 抽蓄 2026-11-12 拆 3 台（琼中1/2/3）：单机族 ×3 台，多机分区新增 zone 方向族（168）；
+    # 储能全家桶 1674 = 电池 171 + 压空 195 + 氢 267 + 抽蓄 897 + 方向一致 144；
+    # 抽蓄 2026-11-12 拆 3 台（琼中1/2/3）：单机族 ×3 台；
+    # 2026-11-13 分区储能方向一致（storage_direction_consistency=true，开关建在
+    # 六台储能同分区上）：原抽蓄 zone 方向族 168 行撤，换 sto_zone_mutex 24 +
+    # 四类 *_zone_* 族 288（电池/氢/压空 24×2 各，抽蓄 72×2）；
     # h2_bal 前缀含 bal_final 行（25=24 逐时 + 1 末时）；四设备均含初值边界与热备用电量校验
     "storage": {
         "bat_ch_max": 24, "bat_dis_max": 24,
         "bat_soc_min": 25, "bat_soc_max": 25, "bat_soc_bal": 24, "bat_soc_final": 1,
         "bat_hot_power": 24, "bat_hot_energy": 24,
+        "bat_zone_ch": 24, "bat_zone_dis": 24,
         "caes_mutex": 24, "caes_ch_max": 24, "caes_dis_min": 24,
         "caes_soc_bal": 24, "caes_soc_min": 24, "caes_soc_max": 24, "caes_soc_final": 1,
         "caes_initial_min": 1, "caes_initial_max": 1,
         "caes_hot_power": 24, "caes_hot_energy": 24,
+        "caes_zone_ch": 24, "caes_zone_dis": 24,
         "h2_el_available": 24, "h2_el_min": 24, "h2_el_max": 24,
         "h2_fc_min": 24, "h2_fc_max": 24, "h2_mutex": 24,
         "h2_sot_min": 24, "h2_sot_max": 24, "h2_bal": 25,
         "h2_initial_min": 1, "h2_initial_max": 1,
         "h2_hot_power": 24, "h2_hot_inventory": 24,
+        "h2_zone_ch": 24, "h2_zone_dis": 24,
         "ps_mutex": 72, "ps_gen_maint": 72, "ps_pump_maint": 72,
         "ps_pump_min": 72, "ps_pump_max": 72,
         "ps_soc_bal": 72, "ps_soc_min": 72, "ps_soc_max": 72, "ps_soc_final": 3,
         "ps_initial_min": 3, "ps_initial_max": 3,
         "ps_hot_power": 72, "ps_hot_energy": 72,
-        "ps_zone_mutex": 24, "ps_zone_gen": 72, "ps_zone_pump": 72,
+        "ps_sto_zone_gen": 72, "ps_sto_zone_pump": 72,
+        "sto_zone_mutex": 24,
     },
 }
 

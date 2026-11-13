@@ -11,11 +11,15 @@
       "enable_re_utilization": false,  // 省级利用率开关（true=启用；短周期改用 re_utilization_period_target）
       "re_utilization_period_target": 0.0,  // 短周期利用率目标（0=短窗不启用，等价原 T==8760 守卫）
       "enforce_system_reserve": false,  // 备用硬约束开关（false=软约束+缺额惩罚成本）
+      "storage_direction_consistency": true,  // 分区储能方向一致开关（true=同分区电化学/氢/压空/抽蓄同充或同放，2026-11-13 与 MATLAB 同步）
       "fixed_cost_reference_hours": 8760,  // 固定成本折算基准小时数（对方 storage 模块读取）
       "adequacy_target": 0.98,  // 充裕度目标
       "hot_reserve_shortage_wan_yuan_per_wan_kwh": 80.0,  // 对方键名热备用单价；对方 JSON 原值 80 与 Excel÷1e4=8 差 10 倍，暂用我方校准值 8
       "discount_rate": 0.08,  // 折现率（仅 LCOE 统计用，不进调度目标；MATLAB DiscountRate）
       "inter_export_penalty_wan_yuan_per_wan_kwh": 8,  // 省间净送出惩罚单价（万元/万千瓦时 = Excel 80000 元/万千瓦时；channels 空表不激活）
+      "shed_peak_penalty_wan_yuan_per_wan_kw": 672.0,  // 切负荷省级峰值惩罚单价（万元/万千瓦 = Excel shedPeakCost 6720000 元/万千瓦；每省整个周期只计一次；0=关闭，2026-11-13）
+      "shed_ramp_cost_ratio": 0.1,  // 切负荷相邻时段变化惩罚：占切负荷电量单价的倍数（= Excel shedRampCostRatio；0=关闭，2026-11-13）
+      "shed_zone_cost_ratio": 0.5,  // 切负荷省内分区分摊惩罚：占切负荷电量单价的倍数（= Excel shedZoneCostRatio；0=关闭，2026-11-13）
       "cold_reserve_shortage_wan_yuan_per_wan_kwh": 50.0  // 对方键名冷备用单价，同上用校准值 5
     },
     "timeseries": {
@@ -73,7 +77,7 @@
               // —— 通用（标量，目标函数系数）——
               "fom_wan_yuan_per_wan_kw_year": 25,  // 固定运维（万元/万千瓦·年
               // —— 仅 type="res" 启用 ——
-              "regulation_period": "day",  // 调节周期：day / season / month / week
+              "regulation_period": "week",  // 调节周期：day / season / month / week
               "curtail_water_penalty_wan_yuan_per_wan_kwh": 0.3,  // 弃水惩罚（万元/万千瓦时
               "can_provide_hot_reserve": true  // 是否可提供热备用（库容式可为 true）
             },
@@ -94,7 +98,7 @@
               // —— 通用（标量，目标函数系数）——
               "fom_wan_yuan_per_wan_kw_year": 25,  // 固定运维（万元/万千瓦·年
               // —— 仅 type="res" 启用 ——
-              "regulation_period": "day",  // 调节周期：day / season / month / week
+              "regulation_period": "month",  // 调节周期：day / season / month / week
               "curtail_water_penalty_wan_yuan_per_wan_kwh": 0.3,  // 弃水惩罚（万元/万千瓦时
               "can_provide_hot_reserve": true  // 是否可提供热备用（库容式可为 true）
             },
@@ -115,7 +119,7 @@
               // —— 通用（标量，目标函数系数）——
               "fom_wan_yuan_per_wan_kw_year": 25,  // 固定运维（万元/万千瓦·年
               // —— 仅 type="res" 启用 ——
-              "regulation_period": "day",  // 调节周期：day / season / month / week
+              "regulation_period": "season",  // 调节周期：day / season / month / week
               "curtail_water_penalty_wan_yuan_per_wan_kwh": 0.3,  // 弃水惩罚（万元/万千瓦时
               "can_provide_hot_reserve": true  // 是否可提供热备用（库容式可为 true）
             },

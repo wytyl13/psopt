@@ -16,6 +16,21 @@ def build_storage(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     dt = sys_data["system"]["timestep_h"]
     total_cost = Expr(0.0)
 
+    # ==================== 0. 分区储能方向一致（开关 system.static.storage_direction_consistency，缺省 true）====================
+    # 同一分区内电化学、氢、压缩空气、抽蓄只能同充或同放，允许部分设备不充不放，不得一部分充电、另一部分放电。
+    # 分区方向变量 U_ch、U_dis 互斥；设备充电状态 ≤ U_ch，放电状态 ≤ U_dis。
+    # 电化学储能无独立放电状态（非充电即允许放电），以放电功率上界 P_d ≤ P_rated·U_dis 约束。
+    # 分区仅一台储能时，单机互斥已保证方向一致，不建立冗余变量与约束。
+    zone_id_sto = zone_data["zone_id"]
+    n_storage = sum(len(zone_data.get(k, {}).get("units", [])) for k in ("battery", "pumped_hydro", "hydrogen", "caes"))
+    unified = bool(sys_data["system"].get("static", {}).get("storage_direction_consistency", True)) and n_storage >= 2
+    if unified:
+        sto_zone_intervals = [(zone_id_sto, t) for t in range(T)]
+        U_ch = model.add_var("u_sto_zone_ch", index_set=sto_zone_intervals, ub=1.0, vtype="B")
+        U_dis = model.add_var("u_sto_zone_dis", index_set=sto_zone_intervals, ub=1.0, vtype="B")
+        for t in range(T):
+            model.add_constr(U_ch[zone_id_sto, t] + U_dis[zone_id_sto, t] <= 1, name=f"sto_zone_mutex_{zone_id_sto}_{t}")
+
     # ==================== 1. MATLAB 电化学储能运行模型 ====================
     bat_units = zone_data.get("battery", {}).get("units", [])
     if bat_units:
@@ -73,6 +88,9 @@ def build_storage(model: Model, zone_data: dict, sys_data: dict) -> Expr:
                 discharge_limit = p_nom * (1 - u_c[uid, t])
                 model.add_constr(P_c[uid, t] <= p_nom * u_c[uid, t], name=f"bat_ch_max_{uid}_{t}")
                 model.add_constr(P_d[uid, t] <= discharge_limit, name=f"bat_dis_max_{uid}_{t}")
+                if unified:
+                    model.add_constr(u_c[uid, t] <= U_ch[zone_id_sto, t], name=f"bat_zone_ch_{uid}_{t}")
+                    model.add_constr(P_d[uid, t] <= p_nom * U_dis[zone_id_sto, t], name=f"bat_zone_dis_{uid}_{t}")
 
                 # 小时级库存递推，E[t+1] = (1-σ)·E[t] + (η_c·P_c - P_d/η_d)·Δt。
                 model.add_constr(
@@ -111,7 +129,7 @@ def build_storage(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         E_initial = model.add_var("E_ps_initial", index_set=uids)
         E = model.add_var("E_ps", index_set=intervals)
 
-        multiple_units = len(ps_units) > 1
+        multiple_units = len(ps_units) > 1 and not unified   # 开关开启时由分区统一方向变量替代抽蓄原分区方向
         if multiple_units:
             # 多机分区用两个二元变量表示发电和抽水方向。单机分区由机组互斥约束保证方向一致。
             zone_intervals = [(zone_id, t) for t in range(T)]
@@ -158,6 +176,9 @@ def build_storage(model: Model, zone_data: dict, sys_data: dict) -> Expr:
                 model.add_constr(u_g[key] + u_p[key] <= 1, name=f"ps_mutex_{uid}_{t}")
                 model.add_constr(u_g[key] <= available, name=f"ps_gen_maint_{uid}_{t}")
                 model.add_constr(u_p[key] <= available, name=f"ps_pump_maint_{uid}_{t}")
+                if unified:
+                    model.add_constr(u_g[key] <= U_dis[zone_id_sto, t], name=f"ps_sto_zone_gen_{uid}_{t}")
+                    model.add_constr(u_p[key] <= U_ch[zone_id_sto, t], name=f"ps_sto_zone_pump_{uid}_{t}")
                 if multiple_units:
                     # 单机状态服从分区方向，u_g ≤ u_zone_g，u_p ≤ u_zone_p。
                     model.add_constr(u_g[key] <= u_zone_g[zone_id, t], name=f"ps_zone_gen_{uid}_{t}")
@@ -241,6 +262,9 @@ def build_storage(model: Model, zone_data: dict, sys_data: dict) -> Expr:
                 # Available 为 0 时双侧停机，为 1 时至多运行一侧。
                 model.add_constr(u_el[key] <= available_t[t], name=f"h2_el_available_{uid}_{t}")
                 model.add_constr(u_el[key] + u_fc[key] <= available_t[t], name=f"h2_mutex_{uid}_{t}")
+                if unified:
+                    model.add_constr(u_el[key] <= U_ch[zone_id_sto, t], name=f"h2_zone_ch_{uid}_{t}")
+                    model.add_constr(u_fc[key] <= U_dis[zone_id_sto, t], name=f"h2_zone_dis_{uid}_{t}")
 
                 # H_{t+1} = (1 − 损失率)×H_t + 产氢系数×P_el×Δt − P_fc×Δt/发电系数。
                 # 发电系数已从千瓦时/kg 换算为万千瓦时/kg，库存与产耗氢均为 kg。
@@ -314,6 +338,9 @@ def build_storage(model: Model, zone_data: dict, sys_data: dict) -> Expr:
                 model.add_constr(P_c[key] <= p_nom * u_c[key], name=f"caes_ch_max_{uid}_{t}")
                 model.add_constr(P_d[key] >= p_dis_min * u_d[key], name=f"caes_dis_min_{uid}_{t}")
                 model.add_constr(u_c[key] + u_d[key] <= 1, name=f"caes_mutex_{uid}_{t}")
+                if unified:
+                    model.add_constr(u_c[key] <= U_ch[zone_id_sto, t], name=f"caes_zone_ch_{uid}_{t}")
+                    model.add_constr(u_d[key] <= U_dis[zone_id_sto, t], name=f"caes_zone_dis_{uid}_{t}")
 
                 # 首小时从期初库存递推，同样扣除该小时的自损耗。
                 previous = E[uid, t - 1] if t else initial

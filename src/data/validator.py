@@ -657,6 +657,8 @@ class DataValidator:
         static = system["static"]
         if not isinstance(static.get("enforce_system_reserve"), bool):
             raise DataValidationError("system.static.enforce_system_reserve 须为布尔值。")
+        if "storage_direction_consistency" in static and not isinstance(static["storage_direction_consistency"], bool):
+            raise DataValidationError("system.static.storage_direction_consistency 须为布尔值（缺省按 true）。")
         self._check_number(system.get("timestep_h"), "省级备用 system.timestep_h", lo=1, hi=1, integer=True)
         self._check_number(system.get("periods"), "省级备用 system.periods", lo=1, integer=True)
         price_keys = ("hot_reserve_shortage_wan_yuan_per_wan_kwh", "cold_reserve_shortage_wan_yuan_per_wan_kwh")

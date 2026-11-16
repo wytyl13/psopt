@@ -94,7 +94,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description="周期×模式×求解器试验矩阵")
     p.add_argument("--horizons", type=int, nargs="+", default=[168, 336, 720], help="周期列表（小时）")
     p.add_argument("--modes", choices=["annual", "trunc"], nargs="+", default=["annual", "trunc"], help="模式列表")
-    p.add_argument("--solvers", choices=["gurobi", "copt"], nargs="+", default=["gurobi", "copt"], help="求解器列表")
+    p.add_argument("--solvers", choices=["gurobi", "copt", "cplex", "highs"], nargs="+", default=["gurobi", "copt"], help="求解器列表")
     p.add_argument("--gap", type=float, default=0.015, help="MIP 相对容差，默认 0.015")
     args = p.parse_args()
 

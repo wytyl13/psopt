@@ -19,6 +19,12 @@ from src.data.validator import DataValidator
 from src.core.model import Model
 from src.solver.gurobi_solver import GurobiAdapter
 from src.solver.copt_adapter import CoptAdapter
+from src.solver.cplex_adapter import CplexAdapter
+from src.solver.highs_adapter import HighsAdapter
+
+# 求解器名 → 适配器（两入口共用；非法名在此统一报错，不再静默落到 COPT）
+_ADAPTERS = {"gurobi": GurobiAdapter, "copt": CoptAdapter, "cplex": CplexAdapter,
+              "highs": HighsAdapter}
 from src.models import (
     build_objective,
     build_coal, build_gas, build_biomass, build_nuclear, build_hydro,
@@ -67,7 +73,7 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
         window_size (int): 滚动窗口长度，默认 336（仅 mode='annual'）。
         step_size (int): 滚动步长，默认 168（仅 mode='annual'）。
         mip_gap (float): MILP 相对容差，默认 0.05（仅 mode='annual'）。
-        solver (str): 求解器 'gurobi' / 'copt'，默认 gurobi（mode='trunc' 仅支持 gurobi）。
+        solver (str): 求解器 'gurobi' / 'copt' / 'cplex' / 'highs'，默认 gurobi。
         log_file (str): 求解日志文件路径；None 关闭日志。
         mode (str): 求解模式，默认 'annual'（每窗解全年模型的五阶段策略）；
             'trunc' 为截断窗口求解模式 B（MATLAB trunc 口径，全年 8760h 用）。
@@ -93,8 +99,10 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
     DataValidator(raw).validate()
 
     # 日志只写 log_file 不进终端（COPT 例外：Logging 同控终端与文件，无法只关终端）
-    adapter_cls = GurobiAdapter if solver == "gurobi" else CoptAdapter
-    model = Model(solver=adapter_cls(mip_gap=mip_gap, log_file=log_file, console_log=False))
+    if solver not in _ADAPTERS:
+        raise ValueError(f"未知求解器: {solver}，可选 {sorted(_ADAPTERS)}")
+    model = Model(solver=_ADAPTERS[solver](mip_gap=mip_gap, log_file=log_file,
+                                           console_log=False))
     costs = []
     for zone in raw["zones"]:
         for fn in (build_coal, build_gas, build_biomass, build_nuclear, build_hydro,
@@ -130,7 +138,7 @@ def run_maintenance_plan(raw: Dict[str, Any], solver: str = "gurobi",
     Args:
         raw (dict): 检修规划输入（examples/maint_plan_input.json 结构，
             输入校验在 models/maint_plan.py::_prepare 内完成）。
-        solver (str): 求解器 'gurobi' / 'copt'，默认 gurobi。
+        solver (str): 求解器 'gurobi' / 'copt' / 'cplex' / 'highs'，默认 gurobi。
         log_file (str): 求解日志文件路径；None 关闭日志。
 
     Returns:
@@ -138,7 +146,8 @@ def run_maintenance_plan(raw: Dict[str, Any], solver: str = "gurobi",
             键见 API.md 检修规划接口）。
     """
     # mip_gap 缺键时传 None，_prepare 的定位报错在求解前触发
-    adapter_cls = GurobiAdapter if solver == "gurobi" else CoptAdapter
-    model = Model(solver=adapter_cls(mip_gap=raw.get("global", {}).get("mip_gap"),
-                                     log_file=log_file, console_log=False))
+    if solver not in _ADAPTERS:
+        raise ValueError(f"未知求解器: {solver}，可选 {sorted(_ADAPTERS)}")
+    model = Model(solver=_ADAPTERS[solver](mip_gap=raw.get("global", {}).get("mip_gap"),
+                                           log_file=log_file, console_log=False))
     return solve_maintenance_plan(model, raw)

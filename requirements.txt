@@ -13,6 +13,7 @@ pytest>=7.4.0
 fastapi>=0.110.0
 uvicorn>=0.29.0
 matplotlib
-# 可选求解器（使用 COPT / CPLEX 适配器时才安装）
-pip install coptpy -i https://pypi.org/simple/
-# pip install cplex
+
+coptpy
+highspy
+

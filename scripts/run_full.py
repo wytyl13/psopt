@@ -19,7 +19,7 @@
 
 参数：
   --horizon  求解时域小时数，默认 8760；短于全年时时序截断、供暖日历保留全年
-  --solver   gurobi（默认）/ copt
+  --solver   gurobi（默认）/ copt / cplex / highs（开源）
   solve 模式：--win 滚动窗口长（默认 336）、--step 滚动步长（默认 168）、
               --mip-gap MILP 相对容差（默认 0.05）
   trunc 模式：--trunc-win/--trunc-step/--trunc-lookahead/--trunc-back
@@ -45,6 +45,12 @@ from src.data.validator import DataValidator
 from src.core.model import Model
 from src.solver.gurobi_solver import GurobiAdapter
 from src.solver.copt_adapter import CoptAdapter
+from src.solver.cplex_adapter import CplexAdapter
+from src.solver.highs_adapter import HighsAdapter
+
+# 求解器名 → 适配器；非法名统一报错（与 src/run.py 同口径）
+_ADAPTERS = {"gurobi": GurobiAdapter, "copt": CoptAdapter, "cplex": CplexAdapter,
+             "highs": HighsAdapter}
 from src.solution.extractor import SolutionExtractor
 from src.solution.reporter import Reporter
 from src.models import (
@@ -92,7 +98,7 @@ def build_full_model(horizon: int, log_file: str = None, console_log: bool = Tru
             供暖日历保持全年长度（检修开工可行集按全年算）。
         log_file (str): 求解日志文件路径；None 关闭日志。
         mip_gap (float): MILP 相对容差。
-        solver (str): 求解器（'gurobi' / 'copt'）。
+        solver (str): 求解器（'gurobi' / 'copt' / 'cplex' / 'highs'）。
 
     Returns:
         tuple: (model, raw) —— Model 容器与截断后的全量数据字典。
@@ -107,9 +113,10 @@ def build_full_model(horizon: int, log_file: str = None, console_log: bool = Tru
     DataValidator(raw).validate()
 
     # console_log 仅 Gurobi 生效；COPT 的 Logging 同控终端与文件，无法只关终端
-    adapter_cls = GurobiAdapter if solver == "gurobi" else CoptAdapter
-    model = Model(solver=adapter_cls(mip_gap=mip_gap, log_file=log_file,
-                                     console_log=console_log))
+    if solver not in _ADAPTERS:
+        raise ValueError(f"未知求解器: {solver}，可选 {sorted(_ADAPTERS)}")
+    model = Model(solver=_ADAPTERS[solver](mip_gap=mip_gap, log_file=log_file,
+                                           console_log=console_log))
     costs = []
     for zone in raw["zones"]:
         for fn in (build_coal, build_gas, build_biomass, build_nuclear, build_hydro,
@@ -130,7 +137,7 @@ def main():
     """解析命令行参数，lp 模式导出 LP 后退出，solve 模式过 5 阶段求解。
 
     参数（全部 -- 可选）：--mode（lp/solve/trunc，默认 solve）、--horizon（默认 8760）、
-    --solver（gurobi/copt，默认 gurobi；窗口预算单位 Gurobi=work、COPT=秒）；
+    --solver（gurobi/copt/cplex/highs，默认 gurobi；窗口预算单位 Gurobi=work、COPT/CPLEX/HiGHS=秒）；
     solve 模式 --win/--step（默认 336/168）、--mip-gap（默认 0.05）；
     trunc 模式 --trunc-win/--trunc-step/--trunc-lookahead/--trunc-back（默认 72/48/72/24）、
     --trunc-gap（默认 0.015）、--trunc-repair（默认 12）。
@@ -147,7 +154,7 @@ def main():
     p.add_argument("--win", type=int, default=336, help="solve：滚动窗口长度，默认 336")
     p.add_argument("--step", type=int, default=168, help="solve：滚动步长，默认 168")
     p.add_argument("--mip-gap", type=float, default=0.05, help="solve：MILP 相对容差，默认 0.05")
-    p.add_argument("--solver", default="gurobi", choices=["gurobi", "copt"], help="求解器，默认 gurobi")
+    p.add_argument("--solver", default="gurobi", choices=["gurobi", "copt", "cplex", "highs"], help="求解器，默认 gurobi")
     p.add_argument("--trunc-win", type=int, default=72, help="trunc：每窗整数决策小时数，默认 72")
     p.add_argument("--trunc-step", type=int, default=48, help="trunc：每次确定的前段小时数，默认 48")
     p.add_argument("--trunc-lookahead", type=int, default=72,

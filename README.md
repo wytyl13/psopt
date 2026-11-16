@@ -4,7 +4,7 @@
 
 `psopt` 是基于 Python 3.10 的电力系统时序生产模拟优化框架，与 MATLAB 版模型（协作者）双实现对照维护。
 覆盖煤、气、核、水、风、光、光热、一体化、生物质、电池、抽蓄、氢、CAES、需求响应、备用、碳排放约束，共 11 个电源/系统模块；含火电年度检修前置模型与 22 张结果图集。
-两种求解模式应对 8760 小时全量 MILP：五阶段滚动（solve）与截断窗口（trunc）。已实现gurobi和copt适配器solver。
+两种求解模式应对 8760 小时全量 MILP：五阶段滚动（solve）与截断窗口（trunc）。已实现 gurobi / copt / cplex / highs（HiGHS，开源）四个求解器适配器。
 
 ## 目录结构
 
@@ -18,7 +18,7 @@ psopt/
 ├── src/
 │   ├── run.py                       # 算法唯一入口 run_optimization / run_maintenance_plan
 │   ├── core/                        # 底层代数建模抽象（var / expr / constr / model）
-│   ├── solver/                      # 求解器适配（gurobi 已用；copt / cplex 适配器）
+│   ├── solver/                      # 求解器适配（gurobi / copt / cplex / highs）
 │   ├── data/                        # 数据层（contract 契约 / loader / validator / reserve 周备用台账）
 │   ├── models/                      # 11 个物理模块 + objective + maint_plan（检修前置模型）
 │   ├── simulation/                  # 求解策略（strategy 五阶段 / trunc_strategy 截断窗口 / rolling_window）
@@ -44,15 +44,21 @@ psopt/
 ## 安装
 
 ```bash
-conda activate psopt          # 项目约定用 conda 环境
-cd psopt
-pip install -r requirements.txt
+conda create -n psopt python=3.10 -y
+conda activate psopt
+pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+# 将 cplex10.zip 解压到 C:\Users\<用户名>\.conda\envs\psopt\Lib\site-packages\cplex（最终结构 ...site-packages\cplex\__init__.py，外层不要多套目录）
+python -c "import cplex; print(cplex.__version__)"   # 验证，打印 22.1.0.0 即装好
 ```
 
 Gurobi 需单独配置许可证；license 串行（不可与 MATLAB 同时求解）。
 
 ```PowerShell
 $env:GRB_LICENSE_FILE = "C:\gurobi1300\win64\bin\gurobi.lic"
+```
+
+```CMD
+set GRB_LICENSE_FILE=C:\gurobi1103\gurobi.lic
 ```
 
 ## 运行
@@ -104,6 +110,7 @@ python main.py
 - **trunc（截断窗口）**：全周期 LP 下界 → 检修 MILP → 逐窗截断子模型（窗外变量按当前解代入）→ 固定整数全周期 LP → 缺电修复，对齐 MATLAB 快速版流程。
 
 ![solve 与 trunc 的滚动窗口推进（各示前 3 窗）](examples/求解模式窗口示意.png)
+
 - **检修前置**：`maint_plan.py` 先解年度检修计划（目标年度+8 年等级工期），天数回填主算例 maintenance_day。
 
 ## 求解参数与性能备忘
@@ -185,11 +192,11 @@ python main.py
 
 ### 实测效率（annual，gap 0.015，五阶段策略 窗 336 / 步 168，海南 2030 算例）
 
-| 端              | 周期  | 耗时   | 总成本（万元） | 对 LP 下界 | 参数量（约束 / 变量 / 整数） |
-| --------------- | ----- | ------ | -------------- | ---------- | ---------------------------- |
-| Python + Gurobi | 168h  | 769 s  | 24403.56       | 2.55%      | 101,449 / 68,344 / 11,264    |
-| Python + Gurobi | 336h  | 1919 s | 47663.12       | 2.71%      | 202,781 / 136,580 / 22,520   |
-| Python + Gurobi | 720h  | 3088 s | 104393.06      | 3.81%      | 434,397 / 292,548 / 48,248   |
+| 端              | 周期 | 耗时   | 总成本（万元） | 对 LP 下界 | 参数量（约束 / 变量 / 整数） |
+| --------------- | ---- | ------ | -------------- | ---------- | ---------------------------- |
+| Python + Gurobi | 168h | 769 s  | 24403.56       | 2.55%      | 101,449 / 68,344 / 11,264    |
+| Python + Gurobi | 336h | 1919 s | 47663.12       | 2.71%      | 202,781 / 136,580 / 22,520   |
+| Python + Gurobi | 720h | 3088 s | 104393.06      | 3.81%      | 434,397 / 292,548 / 48,248   |
 
 - 耗时为全程（meta.json total_time），大头在阶段 2 滚动 MILP（168 / 336 / 720h 分别 735 / 1881 / 3025 s；阶段 1 全年 LP 体检 9 / 13 / 24 s）。
 - 对 LP 下界 =（总成本 − 阶段 1 全年 LP）/ 阶段 1 LP，三周期 LP 分别 23797.06 / 46405.67 / 100558.46。
@@ -211,4 +218,5 @@ python main.py
 - 11-11：与杨晓春老师核对求解策略与煤 / 气 / 负荷 / 平衡 / 系统五模块（MATLAB 三阶段 8760h 约 1h、五阶段 8760h 无解；Python 五阶段 760h 6 min）；trunc 截断窗口模式对齐 MATLAB 快速版（CLI + API）；绘图 22 图；8760 OOM 定案（检修滑窗稠密→差分递推）；六份 LP 双侧比对；同步方案 6 处。
 - 11-12：y_st/y_sd 连续化（二进制 109.5 万→55.2 万）；试验矩阵脚本；输入核查 7 项（抽蓄拆 3 台等）；绘图对齐 168h 图集 + 补成本三图；修 gas / 友好站 FOM 两处；备用周峰完整自然周口径；平衡表 28→33 列；README 重写。
 - 11-13：MATLAB 168h gap0.015 实验归档（output/matlab_168h_gap0015）；README 数据契约改输入 JSON 描述。
+- 11-16：COPT 求解期间 API 全接口阻塞——定因留白：coptpy `solve()` 全程持 GIL 锁死 uvicorn 事件循环（实验证实：同题 20s 求解主线程心跳全程冻结；gurobipy / cplex 释放 GIL 无此问题），无求解器参数可解；先不改；
 - 待办：数据层面新增省内分区、省外分区；代码层面兼容省内分区、省外分区；

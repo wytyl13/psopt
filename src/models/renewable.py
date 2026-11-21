@@ -8,7 +8,7 @@ PSOPT 保留场站索引 i，同分区、同资源类型的场站求和对应 MA
 """
 
 from ..core.model import Model
-from ..core.expr import Expr
+from ..core.expr import Expr, sum_exprs
 
 
 def build_renewable(model: Model, zone_data: dict, sys_data: dict) -> Expr:
@@ -20,6 +20,7 @@ def build_renewable(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     reference_hours = system.get("static", {}).get("fixed_cost_reference_hours", T * dt)
     fixed_cost_ratio = T * dt / reference_hours
     total_cost = 0.0
+    cost_items = []  # O(N²) 链式累加改列表收集，循环后 sum_exprs 二分合并（2026-11-22）
 
     for res_type in ("wind", "pv"):
         farms = zone_data.get(res_type, {}).get("farms", [])
@@ -42,7 +43,7 @@ def build_renewable(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             curt_penalty = st["curtail_penalty_wan_yuan_per_wan_kwh"]
 
             # 固定运维 C_FOM[i] = c_FOM[i]·P_nom[i]·α，每个场站计取一次。
-            total_cost = total_cost + om_cost * p_nom * fixed_cost_ratio
+            cost_items.append(om_cost * p_nom * fixed_cost_ratio)
 
             for t in range(T):
                 # 出力分解 P_act[i,t] + P_curt[i,t] = P_avail[i,t]。
@@ -51,7 +52,8 @@ def build_renewable(model: Model, zone_data: dict, sys_data: dict) -> Expr:
                     name=f"{res_type}_balance_{uid}_{t}",
                 )
                 # 弃电成本 C_curt[i] = Σ_t c_curt[i]·P_curt[i,t]·Δt。
-                total_cost = total_cost + P_curt[uid, t] * curt_penalty * dt
+                cost_items.append(P_curt[uid, t] * curt_penalty * dt)
 
     # 风光目标项 Σ_i (C_FOM[i] + C_curt[i]) 纳入系统总成本最小化。
+    total_cost = sum_exprs(cost_items)
     return total_cost

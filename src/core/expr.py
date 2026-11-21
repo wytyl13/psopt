@@ -4,7 +4,33 @@
 通过重载 Python 的运算符（+, -, *, <=, >=, ==），将数学公式自然地翻译为底层求解器能理解的代数树。
 """
 
-from typing import Any, Union
+from typing import Any, Iterable, Union
+
+
+def sum_exprs(items: Iterable[Any]) -> Any:
+    """两两折叠求和（表达式列表 → 单个表达式）。
+
+    内置 sum() 从左往右逐项累加，每次 + 复制整个已累积表达式，N 项总拷贝
+    O(N²)——8760 全年建模时 coptpy/cplex 包装层要小时级（2026-11-22 py-spy
+    实锤 coal.py 成本累加）。二分两两合并后每项只参与 log₂N 次复制，总量
+    O(N log N)，三个求解器通吃；加法结合律保证结果与逐项累加相同。
+
+    Args:
+        items (Iterable[Any]): 待求和项（Expr / Var / 数字）。
+
+    Returns:
+        Any: 求和结果（单个表达式或数字；空列表返回 0）。
+    """
+    lst = list(items)
+    if not lst:
+        return 0
+    while len(lst) > 1:
+        nxt = [lst[i] + lst[i + 1] for i in range(0, len(lst) - 1, 2)]
+        if len(lst) % 2:
+            nxt.append(lst[-1])
+        lst = nxt
+    return lst[0]
+
 
 class Expr:
     """

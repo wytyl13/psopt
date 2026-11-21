@@ -1,6 +1,6 @@
 # API.md
 
-- 启动：`python run_server.py`（默认 192.168.10.165:9995，`--host/--port` 可改）
+- 启动：`python run_server.py`（默认 192.168.2.41:9995，`--host/--port` 可改）
 - 功率单位万千瓦、电量单位万千瓦时，与后端 JSON 数据一致
 - 长耗时求解走任务式：create 拿 task_id → 轮询 status → result 取表
 - 所有接口响应统一经 make_response 包装；成功 200，参数/数据错 400（message 指明字段或原因），内部错误 500（堆栈只进服务日志）
@@ -40,7 +40,7 @@
 | params.window_size     | 否   | 滚动窗口长度，默认 336（仅 mode=annual）                                     |
 | params.step_size       | 否   | 滚动步长，默认 168（仅 mode=annual）                                         |
 | params.mip_gap         | 否   | MILP 相对容差，默认 0.05（仅 mode=annual）                                   |
-| params.solver          | 否   | 求解器`gurobi` / `copt`，默认 gurobi                                     |
+| params.solver          | 否   | 求解器`gurobi` / `copt` / `cplex` / `highs`，默认 gurobi                   |
 | params.trunc_win       | 否   | trunc 每窗整数决策小时数，默认 72（仅 mode=trunc）                           |
 | params.trunc_step      | 否   | trunc 每次确定的前段小时数，默认 48（仅 mode=trunc）                         |
 | params.trunc_lookahead | 否   | trunc 前瞻窗口小时数，默认 72（仅 mode=trunc）                               |
@@ -180,7 +180,7 @@ headers 列序：
 | data.units          | 是   | 机组列表，至少一台 participate=true；每台四键：name、capacity_wan_kw（万千瓦）、participate（bool）、fixed_cycle（null=优化定，1~4=指定第 k 年 A 级）                |
 | data.duration_table | 是   | 工期插值表，容量档左闭右开、升序不重叠；六键：cap_lo_wan_kw、cap_hi_wan_kw、level_a_days_lo/hi、level_c_days_lo/hi（天）；容量落在区间外取边界值                     |
 | params              | 否   | 整段可省                                                                                                                                                             |
-| params.solver       | 否   | 求解器`gurobi` / `copt`，默认 gurobi                                                                                                                             |
+| params.solver       | 否   | 求解器`gurobi` / `copt` / `cplex` / `highs`，默认 gurobi                                                                                                                             |
 
 响应（units 12 台节选；plan/workload 数组下标 y-1 对应第 y 年）：
 

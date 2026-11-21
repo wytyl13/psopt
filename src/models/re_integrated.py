@@ -5,7 +5,7 @@
 包含站内风光功率分配、两种充电模式、储能能量平衡与对外净出力。
 """
 from ..core.model import Model
-from ..core.expr import Expr
+from ..core.expr import Expr, sum_exprs
 
 def build_re_integrated(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     stations = zone_data.get("re_integrated", {}).get("stations", [])
@@ -40,6 +40,7 @@ def build_re_integrated(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     P_out = model.add_var("P_fr_out", index_set=station_hours, lb=-float("inf"))
 
     total_cost = 0.0
+    cost_items = []  # O(N²) 链式累加改列表收集，循环后 sum_exprs 二分合并（2026-11-22）
 
     for st_data in stations:
         uid = st_data["uid"]
@@ -59,13 +60,13 @@ def build_re_integrated(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         model.add_constr(initial_energy <= e_max, name=f"fr_soc_initial_max_{uid}")
 
         # 固定运维成本（年度费用按本周期小时数折算，MATLAB fixedCostScale 口径，2026-11-11 同步方案 #6）
-        total_cost = total_cost + wind["om_wan_yuan_per_wan_kw_year"] * wind["p_nom_wan_kw"] * T / 8760
-        total_cost = total_cost + pv["om_wan_yuan_per_wan_kw_year"] * pv["p_nom_wan_kw"] * T / 8760
+        cost_items.append(wind["om_wan_yuan_per_wan_kw_year"] * wind["p_nom_wan_kw"] * T / 8760)
+        cost_items.append(pv["om_wan_yuan_per_wan_kw_year"] * pv["p_nom_wan_kw"] * T / 8760)
         capex = (
             p_bat * bat["capex_power_wan_yuan_per_wan_kw"]
             + e_bat * bat["capex_energy_wan_yuan_per_wan_kwh"]
         )
-        total_cost = total_cost + capex * bat["om_ratio_per_year"] * T / 8760 # Math: 电池年运维按周期折算（MATLAB trunc L1561-1563 C_fr_FOM 四项同乘 fixedCostScale；2026-11-12 补，#6 落地时此行漏折算）
+        cost_items.append(capex * bat["om_ratio_per_year"] * T / 8760) # Math: 电池年运维按周期折算（MATLAB trunc L1561-1563 C_fr_FOM 四项同乘 fixedCostScale；2026-11-12 补，#6 落地时此行漏折算）
         degradation_cost = capex * bat["replacement_factor"] / (2 * e_bat * bat["cycle_life"])
 
         for t in range(T):
@@ -114,13 +115,14 @@ def build_re_integrated(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             )
             
             # 变动成本
-            total_cost = total_cost + (
+            cost_items.append((
                 P_wind_curt[uid, t] * wind["curtail_penalty_wan_yuan_per_wan_kwh"]
                 + P_pv_curt[uid, t] * pv["curtail_penalty_wan_yuan_per_wan_kwh"]
                 + (P_es_c[uid, t] + P_es_d[uid, t]) * degradation_cost
-            ) * dt
+            ) * dt)
 
         # 全周期首末库存守恒，E_T = E_0。
         model.add_constr(E_es[uid, T-1] == initial_energy, name=f"fr_soc_final_{uid}")
 
+    total_cost = sum_exprs(cost_items)
     return total_cost

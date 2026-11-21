@@ -1628,7 +1628,7 @@
           {
             "uid": "压空储能1",
             "power_wan_kw": 10,
-            "energy_wan_kwh": 40,
+            "energy_wan_kwh": 80,
             "static": {
               "inv_cost_wan_yuan_per_wan_kw": 5000,  // 单位投资（万元/万千瓦 = Excel INV_COST÷1e4；LCOE 用，不进调度目标）
               "lifetime_years": 30,  // 寿命（年，Excel LIFETIME；LCOE 用）

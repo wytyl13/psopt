@@ -117,14 +117,20 @@ def build_full_model(horizon: int, log_file: str = None, console_log: bool = Tru
         raise ValueError(f"未知求解器: {solver}，可选 {sorted(_ADAPTERS)}")
     model = Model(solver=_ADAPTERS[solver](mip_gap=mip_gap, log_file=log_file,
                                            console_log=console_log))
+    def _timed(fn, *args):
+        t0 = time.time()
+        cost = fn(*args)
+        print(f"[建模] {fn.__name__} {time.time() - t0:.1f}s，累计行 {model.num_constrs}", flush=True)
+        return cost
+
     costs = []
     for zone in raw["zones"]:
         for fn in (build_coal, build_gas, build_biomass, build_nuclear, build_hydro,
                    build_renewable, build_csp, build_re_integrated, build_storage,
                    build_load_and_dr):
-            costs.append(fn(model, zone, raw))
-        costs.append(build_network(model, zone, raw, raw))  # 返回省间互济惩罚成本（空通道 0.0）
-    costs.append(build_system_constraints(model, raw, raw))  # 返回备用不足惩罚成本
+            costs.append(_timed(fn, model, zone, raw))
+        costs.append(_timed(build_network, model, zone, raw, raw))  # 返回省间互济惩罚成本（空通道 0.0）
+    costs.append(_timed(build_system_constraints, model, raw, raw))  # 返回备用不足惩罚成本
     build_objective(model, costs)
     return model, raw
 

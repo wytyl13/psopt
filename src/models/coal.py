@@ -26,7 +26,7 @@
 import math
 
 from ..core.model import Model
-from ..core.expr import Expr
+from ..core.expr import Expr, sum_exprs
 
 def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     """构建煤电约束与成本，返回成本表达式。
@@ -102,6 +102,7 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     P_init = model.add_var("P_init_coal", index_set=uids, lb=0.0, ub=float('inf'), vtype='C') # 周期前出力，万kW
 
     total_cost = 0.0
+    cost_items = []  # O(N²) 链式累加改列表收集，循环后 sum_exprs 二分合并（2026-11-22）
     coal_rate = {} # 折线煤耗表达式（吨标煤/h，键 (uid,t)）：system.py 碳帽煤电段取用（×co2_factor_t_per_t_coal 即 CO₂，MATLAB CO2_th 同口径）
     
     annual = min(8760, len(is_heating_t)) # 年度供暖前缀和（供暖机组检修开工集合判定用）
@@ -185,7 +186,7 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
         # ── 3.2 构建年度固定运维成本：──
         fom = st["fom_wan_yuan_per_wan_kw_year"] * p_nom * T / 8760 # Math: 成本1：固定运维成本（全年只计算一次，检修期间依然存在）C^{FOM}{i} = c^{FOM}{i} \cdot P^{cap}_{i}⋅ T / 8760
-        total_cost = total_cost + fom
+        cost_items.append(fom)
 
 
         # ── 3.3 构建检修开工掩码 ──
@@ -258,7 +259,7 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             ss_cost =  startup_cost * y_st[uid, t] + shutdown_cost * y_sd[uid, t] # Math: 成本3：启停成本\quad C^{st}_i⋅ y^{st}_{i,t}+C^{sd}_i⋅ y^{sd}_{i,t}
             env_cost_t = coal_rate_t * env_yuan_per_t_coal / 1e4 # Math: 成本4***（元/万千瓦）：排放成本\quad C^{env}_{i}=\Delta t\sum_{t} B_{i,t}\left(\beta^{CO2}_i p^{CO2}+\beta^{SO2}_i p^{SO2}+\beta^{NOx}_i p^{NOx}+\beta^{dust}_i p^{dust}\right)/10^4 \quad（B 为燃料消耗速率 吨标煤/h；β 为排放因子，每吨标煤；p 为单价。Word：CO2 经节点权重、SO2/NOx/烟尘直接乘 B，本模型分段线性，统一为 β·B(P) 折线；÷1e4 折万元）
 
-            total_cost = total_cost + fuel_cost_t + ss_cost + env_cost_t
+            cost_items.append(fuel_cost_t + ss_cost + env_cost_t)
 
 
         # ── 3.6 构建年度约束：年内恰好一次约束仅在最后一次检修落在当前求解周期内的时候构建 ──
@@ -267,26 +268,19 @@ def build_coal(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         
         for t in range(T):
             if t + min_up_h <= T:
-                sum_u = 0.0
-                for tau in range(t, t + min_up_h):
-                    sum_u = sum_u + u[uid, tau]
+                sum_u = sum_exprs(u[uid, tau] for tau in range(t, t + min_up_h))
                 model.add_constr(sum_u >= min_up_h * y_st[uid, t], name=f"coal_min_up_{uid}_{t}") # Math: 约束10：最小连续开机时间 \quad \sum_{\tau=t}^{t+T^{up}_i-1} u_{i,\tau} \ge T^{up}_i \cdot y^{st}_{i,t}（T^{up}_i 为最小连续开机小时数 min\_up\_h；t 时刻启动则 [t, t+T^{up}_i-1] 内 u 全为 1。Word 字面指标为 y^{st}_{i,t-1}，按 DECISIONS 维持现状口径）
             else:
-                sum_u = 0.0
-                for tau in range(t, T):
-                    sum_u = sum_u + u[uid, tau]
+                sum_u = sum_exprs(u[uid, tau] for tau in range(t, T))
                 model.add_constr(sum_u >= (T - t) * y_st[uid, t], name=f"coal_min_up_{uid}_{t}") # Math: 约束10*：最小连续开机时间尾端截断（2026-11-11 同步方案 #5，对齐 MATLAB 回望式：末 T^{up}_i-1 小时内启动须保持开机到周期末）\quad \sum_{\tau=t}^{T-1} u_{i,\tau} \ge (T-t) \cdot y^{st}_{i,t}
             if t + min_down_h <= T:
-                sum_1_minus_u = 0.0
-                for tau in range(t, t + min_down_h):
-                    sum_1_minus_u = sum_1_minus_u + (1 - u[uid, tau])
+                sum_1_minus_u = sum_exprs(1 - u[uid, tau] for tau in range(t, t + min_down_h))
                 model.add_constr(sum_1_minus_u >= min_down_h * y_sd[uid, t], name=f"coal_min_down_{uid}_{t}") # Math: 约束11：最小连续停机时间 \quad \sum_{\tau=t}^{t+T^{down}_i-1} (1-u_{i,\tau}) \ge T^{down}_i \cdot y^{sd}_{i,t}（T^{down}_i 为最小连续停机小时数 min\_down\_h；其余同约束10）
             else:
-                sum_1_minus_u = 0.0
-                for tau in range(t, T):
-                    sum_1_minus_u = sum_1_minus_u + (1 - u[uid, tau])
+                sum_1_minus_u = sum_exprs(1 - u[uid, tau] for tau in range(t, T))
                 model.add_constr(sum_1_minus_u >= (T - t) * y_sd[uid, t], name=f"coal_min_down_{uid}_{t}") # Math: 约束11*：最小连续停机时间尾端截断（同约束10*）\quad \sum_{\tau=t}^{T-1} (1-u_{i,\tau}) \ge (T-t) \cdot y^{sd}_{i,t}
     
     # model._coal_rate = coal_rate # 折线煤耗（吨标煤/h）传给 system.py 碳帽——2026-11-13 注释：唯一读取方 system.py 碳帽死代码已一并注释，恢复碳帽时两处同时取消
 
+    total_cost = sum_exprs(cost_items)
     return total_cost

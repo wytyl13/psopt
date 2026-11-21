@@ -219,4 +219,7 @@ python main.py
 - 11-12：y_st/y_sd 连续化（二进制 109.5 万→55.2 万）；试验矩阵脚本；输入核查 7 项（抽蓄拆 3 台等）；绘图对齐 168h 图集 + 补成本三图；修 gas / 友好站 FOM 两处；备用周峰完整自然周口径；平衡表 28→33 列；README 重写。
 - 11-13：MATLAB 168h gap0.015 实验归档（output/matlab_168h_gap0015）；README 数据契约改输入 JSON 描述。
 - 11-16：COPT 求解期间 API 全接口阻塞——定因留白：coptpy `solve()` 全程持 GIL 锁死 uvicorn 事件循环（实验证实：同题 20s 求解主线程心跳全程冻结；gurobipy / cplex 释放 GIL 无此问题），无求解器参数可解；先不改；
+- 11-16：cplex 适配器落地，24h 零容差 A/B 与 gurobi 终值逐位一致；
+- 11-16：HiGHS 开源适配器落地，三求解器零容差终值逐位一致（MILP 比 gurobi 慢 3 倍，大算例仍用商用）；
+- 11-16：API solver 参数放开 cplex/highs，HTTP 端到端 highs 验证通过；
 - 待办：数据层面新增省内分区、省外分区；代码层面兼容省内分区、省外分区；

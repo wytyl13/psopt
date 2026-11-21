@@ -10,7 +10,7 @@ Word 对应关系：
 单位约定：功率为万千瓦，电量为万千瓦时，成本为万元。
 """
 from ..core.model import Model
-from ..core.expr import Expr
+from ..core.expr import Expr, sum_exprs
 import datetime
 
 def build_hydro(model: Model, zone_data: dict, sys_data: dict) -> Expr:
@@ -35,6 +35,7 @@ def build_hydro(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     R = model.add_var("R_hydro", index_set=[(uid, t) for uid in uids for t in range(T)], lb=0.0, ub=float('inf'), vtype='C')
 
     total_cost = 0.0
+    cost_items = []  # O(N²) 链式累加改列表收集，循环后 sum_exprs 二分合并（2026-11-22）
 
     def get_periods(period_type: str) -> list:
         """生成 Word 2.1.5 中调节周期 s 对应的时段集合 T_s。"""
@@ -76,7 +77,7 @@ def build_hydro(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         # Word 公式：C_hydro^fix = Σ_i c_i^hydro,fix * P_i^hydro,rated。
         # 年度费用按本周期小时数折算（MATLAB fixedCostScale 口径，2026-11-11 同步方案 #6）。
         fom = st["fom_wan_yuan_per_wan_kw_year"] * p_nom * T / 8760
-        total_cost = total_cost + fom
+        cost_items.append(fom)
 
         if unit_type == "ror":
             # ---------------- Word 2.1.4 径流式水电运行模型 ----------------
@@ -128,7 +129,7 @@ def build_hydro(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             # 「四、弃水量及弃水惩罚」。
             for s, times_in_period in enumerate(periods):
                 # Word 周期实际发电量与预留备用对应的可用发电能力：Σ_{t∈T_s}(P_i,t^hydro + R_i,t^hydro) * Δt。
-                period_gen = sum((P[uid, t] + R[uid, t]) * dt for t in times_in_period)
+                period_gen = sum_exprs((P[uid, t] + R[uid, t]) * dt for t in times_in_period)
 
                 # Word 可发电量定义：E_i,s^hydro = P_i,s^hydro,avg * H_s * Δt。
                 # 输入数据已展开为逐时平均出力，故使用等价离散形式：
@@ -147,7 +148,8 @@ def build_hydro(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
                 # Word 2.1.5「四、弃水量及弃水惩罚」：弃水惩罚成本。
                 # Word 公式：C_hydro^curt = Σ_i Σ_s c_i^hydro,curt * E_i,s^hydro,curt。
-                total_cost = total_cost + E_curt[uid, s] * curtail_penalty
+                cost_items.append(E_curt[uid, s] * curtail_penalty)
 
     # 返回水电固定运维成本与弃水惩罚成本之和，供系统总目标函数汇总。
+    total_cost = sum_exprs(cost_items)
     return total_cost

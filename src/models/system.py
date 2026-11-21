@@ -24,7 +24,7 @@ from calendar import isleap
 from collections import defaultdict
 
 from ..core.model import Model
-from ..core.expr import Expr
+from ..core.expr import Expr, sum_exprs
 from ..data.reserve import group_reserve_zones, reserve_demands
 
 
@@ -235,7 +235,7 @@ def _build_re_utilization(model: Model, system: dict, zones: list[dict]) -> None
                     P_curt = model.get_var(f"P_{resource}_curt")
                     for farm in farms:
                         available += sum(farm["timeseries"]["available_t"])
-                        curtailed += sum(P_curt[farm["uid"], t] for t in range(T))
+                        curtailed += sum_exprs(P_curt[farm["uid"], t] for t in range(T))
 
                 if enabled:
                     stations = zone.get("re_integrated", {}).get("stations", [])
@@ -243,7 +243,7 @@ def _build_re_utilization(model: Model, system: dict, zones: list[dict]) -> None
                         # 友好电站采用站内风光可用功率和弃电，站内充电属于消纳。
                         P_fr_curt = model.get_var(f"P_fr_{resource}_curt")
                         available += sum(station[resource]["available_t"])
-                        curtailed += sum(P_fr_curt[station["uid"], t] for t in range(T))
+                        curtailed += sum_exprs(P_fr_curt[station["uid"], t] for t in range(T))
 
         if available > 0:
             # Σ_{i,t} P_curt[i,t]·Δt ≤ (1 − 目标利用率)·Σ_{i,t} P_avail[i,t]·Δt。
@@ -285,8 +285,8 @@ def _build_reserve(model: Model, system: dict, zones: list[dict]) -> Expr:
         for t, hot_required, cold_required in reserve_demands(system, area_zones):
             key = province_id, t
             # 对应 R_hot_province、R_cold_province，按同一省份的全部分区汇总。
-            hot = sum(group[uid, t] for group, uid in hot_units)
-            cold = sum(group[uid, t] for group, uid in cold_units)
+            hot = sum_exprs(group[uid, t] for group, uid in hot_units)
+            cold = sum_exprs(group[uid, t] for group, uid in cold_units)
 
             # 0 ≤ R_shortage ≤ R_required，R_province + R_shortage ≥ R_required。
             model.add_constr(hot_shortage[key] <= hot_required, name=f"sys_res_hot_shortage_max_{province_id}_{t}")

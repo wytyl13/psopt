@@ -23,7 +23,7 @@
 """
 
 from ..core.model import Model
-from ..core.expr import Expr
+from ..core.expr import Expr, sum_exprs
 
 def build_gas(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     """构建气电约束与成本，返回成本表达式。
@@ -98,6 +98,7 @@ def build_gas(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     P_init = model.add_var("P_init_gas", index_set=uids, lb=0.0, ub=float('inf'), vtype='C') # 周期前出力，万kW
 
     total_cost = 0.0
+    cost_items = []  # O(N²) 链式累加改列表收集，循环后 sum_exprs 二分合并（2026-11-22）
 
     # ─────────────────────────────────
     # 3. 遍历机组获取输入、构建约束与成本：
@@ -145,7 +146,7 @@ def build_gas(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
         # ── 3.3 构建年度固定运维成本：──
         fom = st["fom_wan_yuan_per_wan_kw_year"] * p_nom * T / 8760 # Math: 成本(2)：固定运维成本（按仿真时长折算，检修期间依然存在）\quad C^{FOM}_{i} = c^{FOM}_{i}\cdot P^{cap}_{i}\cdot T/8760（Word 原式无时间项为全年额，折算口径同煤电/MATLAB fixedCostScale）
-        total_cost = total_cost + fom # 2026-11-12 补：此前算而未加，目标恒少气电 FOM 段（coal.py 同位置有此行）
+        cost_items.append(fom) # 2026-11-12 补：此前算而未加，目标恒少气电 FOM 段（coal.py 同位置有此行）
 
 
         for t in range(T):
@@ -186,30 +187,23 @@ def build_gas(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             ss_cost = startup_cost * y_st[uid, t] + shutdown_cost * y_sd[uid, t] # Math: 成本(3)：启停成本\quad C^{st}_i⋅ y^{st}_{i,t}+C^{sd}_i⋅ y^{sd}_{i,t}
             carbon_cost_t = gas_consumption_t * (co2_factor_power / gas_consumption_unit) * co2_price / 1e4 # Math: 成本(4)：碳排放成本\quad C^{CO2}_{i,t}=Q_{i,t}\cdot\gamma^{gas}_i\cdot c^{CO2}/10^4（\gamma^{gas}_i=\gamma^{power}_i/q_i 单位天然气排放因子；代数上等价 \gamma^{power}_i\cdot P_{i,t}\cdot c^{CO2}/10^4，MATLAB L1459 同口径；÷1e4 折万元）
 
-            total_cost = total_cost + fuel_cost_t + ss_cost + carbon_cost_t
+            cost_items.append(fuel_cost_t + ss_cost + carbon_cost_t)
 
 
         # ── 3.6 构建年度约束：最小连续启停（统一煤电前向窗编码，尾端按窗口超出周期不加） ──
         for t in range(T):
             if t + min_up_h <= T:
-                sum_u = 0.0
-                for tau in range(t, t + min_up_h):
-                    sum_u = sum_u + u[uid, tau]
+                sum_u = sum_exprs(u[uid, tau] for tau in range(t, t + min_up_h))
                 model.add_constr(sum_u >= min_up_h * y_st[uid, t], name=f"gas_min_up_{uid}_{t}") # Math: 约束(5)：最小连续开机时间 \quad \sum_{\tau=t}^{t+T^{up}_i-1} u_{i,\tau} \ge T^{up}_i \cdot y^{st}_{i,t}（T^{up}_i 为最小连续开机小时数 min\_up\_h；t 时刻启动则 [t, t+T^{up}_i-1] 内 u 全为 1。Word (5) 为滚动时间窗累计式，与前向窗等价，编码统一煤电）
             else:
-                sum_u = 0.0
-                for tau in range(t, T):
-                    sum_u = sum_u + u[uid, tau]
+                sum_u = sum_exprs(u[uid, tau] for tau in range(t, T))
                 model.add_constr(sum_u >= (T - t) * y_st[uid, t], name=f"gas_min_up_{uid}_{t}") # Math: 约束(5)*：最小连续开机时间尾端截断（2026-11-11 同步方案 #5，对齐 MATLAB 回望式：末 T^{up}_i-1 小时内启动须保持开机到周期末）\quad \sum_{\tau=t}^{T-1} u_{i,\tau} \ge (T-t) \cdot y^{st}_{i,t}
             if t + min_down_h <= T:
-                sum_1_minus_u = 0.0
-                for tau in range(t, t + min_down_h):
-                    sum_1_minus_u = sum_1_minus_u + (1 - u[uid, tau])
+                sum_1_minus_u = sum_exprs(1 - u[uid, tau] for tau in range(t, t + min_down_h))
                 model.add_constr(sum_1_minus_u >= min_down_h * y_sd[uid, t], name=f"gas_min_down_{uid}_{t}") # Math: 约束(6)：最小连续停机时间 \quad \sum_{\tau=t}^{t+T^{down}_i-1} (1-u_{i,\tau}) \ge T^{down}_i \cdot y^{sd}_{i,t}（T^{down}_i 为最小连续停机小时数 min\_down\_h；其余同约束(5)）
             else:
-                sum_1_minus_u = 0.0
-                for tau in range(t, T):
-                    sum_1_minus_u = sum_1_minus_u + (1 - u[uid, tau])
+                sum_1_minus_u = sum_exprs(1 - u[uid, tau] for tau in range(t, T))
                 model.add_constr(sum_1_minus_u >= (T - t) * y_sd[uid, t], name=f"gas_min_down_{uid}_{t}") # Math: 约束(6)*：最小连续停机时间尾端截断（同约束(5)*）\quad \sum_{\tau=t}^{T-1} (1-u_{i,\tau}) \ge (T-t) \cdot y^{sd}_{i,t}
 
+    total_cost = sum_exprs(cost_items)
     return total_cost

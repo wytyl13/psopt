@@ -27,7 +27,7 @@
 """
 
 from ..core.model import Model
-from ..core.expr import Expr
+from ..core.expr import Expr, sum_exprs
 
 def build_load_and_dr(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     """构建负荷侧与需求响应约束，返回成本表达式。
@@ -68,8 +68,9 @@ def build_load_and_dr(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     actual_load = model.add_var("actual_load", index_set=[(zone_id, t) for t in range(T)], lb=0.0, ub=float('inf'), vtype='C')
     
     total_cost = 0.0
+    cost_items = []  # O(N²) 链式累加改列表收集，循环后 sum_exprs 二分合并（2026-11-22）
     for t in range(T):
-        total_cost = total_cost + P_shed[(zone_id, t)] * dt * shed_penalty # Math: 失负荷成本：C^{shed}_{i,t}=P^{shed}_{i,t}⋅ Δ t ⋅ shedpenalty_i
+        cost_items.append(P_shed[(zone_id, t)] * dt * shed_penalty) # Math: 失负荷成本：C^{shed}_{i,t}=P^{shed}_{i,t}⋅ Δ t ⋅ shedpenalty_i
 
     # 汇总该分区中所有企业的总调减功率，用于修正负荷
     total_cut_t = {t: 0.0 for t in range(T)}
@@ -89,7 +90,7 @@ def build_load_and_dr(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         cts = comp["timeseries"]
         avail_t = cts["available_t"] # 逐小时邀约（1 可削减（转移）/0 不可削减（转移））
         max_potential = cst["max_potential_wan_kw"] # 同一小时最多能削多少功率（企业级静态参数，配合逐小时可削减最大功率）
-        total_cost = total_cost + cst["fixed_om_wan_yuan"] * T / 8760 # 固定运维费成本（企业参与需求响应的年度固定费用，按本周期小时数折算，MATLAB fixedCostScale 口径，2026-11-11 同步方案 #6）
+        cost_items.append(cst["fixed_om_wan_yuan"] * T / 8760) # 固定运维费成本（企业参与需求响应的年度固定费用，按本周期小时数折算，MATLAB fixedCostScale 口径，2026-11-11 同步方案 #6）
 
         # —— 3.2. 构建削减相关的输入、约束和成本：——
         if comp_type == "cut":
@@ -108,7 +109,7 @@ def build_load_and_dr(model: Model, zone_data: dict, sys_data: dict) -> Expr:
                     z_cut[uid, t] <= avail_t[t],
                     name=f"dr_cut_z_avail_{uid}_{t}"
                 ) # Math: 响应状态受邀约约束（MATLAB 同款）：\quad z^{cut}_{i,t}\le 邀约_{i,t}（未受邀小时 z=0，削减置零）
-                total_cost = total_cost + P_cut[uid, t] * dt * cst["cost_wan_yuan_per_wan_kwh"] # Math: 削减成本：\quad C^{cut}_{i, t}=P^{cut}_{i,t}⋅ Δ t ⋅ cost_{i}
+                cost_items.append(P_cut[uid, t] * dt * cst["cost_wan_yuan_per_wan_kwh"]) # Math: 削减成本：\quad C^{cut}_{i, t}=P^{cut}_{i,t}⋅ Δ t ⋅ cost_{i}
 
                 total_cut_t[t] = total_cut_t[t] + P_cut[uid, t]
 
@@ -116,9 +117,7 @@ def build_load_and_dr(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             L = int(cst["max_response_duration_h"] // dt) # L=floor(最大响应时长/步长)
             if T > L:
                 for t in range(T - L):
-                    sum_z = 0.0
-                    for tau in range(t, t + L + 1):
-                        sum_z = sum_z + z_cut[uid, tau]
+                    sum_z = sum_exprs(z_cut[uid, tau] for tau in range(t, t + L + 1))
                     model.add_constr(sum_z <= L, name=f"dr_cut_dur_{uid}_{t}") # Math: 最大响应时长约束（Word 2.6，MATLAB 滑动窗口式）：\quad \sum_{\tau=t}^{t+L} z^{cut}_{i,\tau} \le L（L=floor(MaxDuration_i/Δt)；不限邀约窗口内响应次数与累计时长，未受邀 z=0 故全时段滑窗与按邀约窗口划分等价）
 
 
@@ -139,9 +138,7 @@ def build_load_and_dr(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             annual_max = cst.get("annual_cut_max_yi_kwh", None)
             if annual_max is not None:
                 annual_max_wan = annual_max * 10000.0
-                year_sum = 0.0
-                for t in range(T):
-                    year_sum = year_sum + P_cut[uid, t] * dt
+                year_sum = sum_exprs(P_cut[uid, t] * dt for t in range(T))
                 model.add_constr(year_sum <= annual_max_wan, name=f"dr_annual_max_{uid}") # Math: 年度削减电量约束（Word 2.6，资源级，三方同构）：\quad \sum_{t \in T} P^{cut}_{i,t} \cdot \Delta t \le E^{year\_max}_{i}（T 为全年时段集；E^{year\_max}_i 为企业 i 的年度削减限额，常数）
 
 
@@ -170,4 +167,5 @@ def build_load_and_dr(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         ) # Math: 失负荷物理边界约束：\quad P^{shed}_{z,t} \le P^{actual}_{z,t}
 
 
+    total_cost = sum_exprs(cost_items)
     return total_cost

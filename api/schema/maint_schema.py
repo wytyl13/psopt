@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 class MaintPlanParams(BaseModel):
     """求解参数，全部可选。"""
-    solver: Optional[str] = Field(None, description="求解器 gurobi/copt，默认 gurobi")
+    solver: Optional[str] = Field(None, description="求解器 gurobi/copt/cplex/highs，默认 gurobi")
 
 
 class MaintPlanReq(BaseModel):

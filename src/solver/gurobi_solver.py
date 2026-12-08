@@ -11,6 +11,7 @@
 
 
 from typing import Any, Dict, List, Optional
+import os
 import numpy as np
 import scipy.sparse as sp
 from .base import BaseSolver
@@ -348,7 +349,8 @@ class GurobiAdapter(BaseSolver):
         self.model.setAttr("VType", vars, list(vtypes))
 
 
-    def solve_submatrix(self, sub: Dict[str, Any], budget: float, gap: float, tag: str):
+    def solve_submatrix(self, sub: Dict[str, Any], budget: float, gap: float, tag: str,
+                        bin_path: Optional[str] = None):
         """建 gurobipy 子模型并求解（参数照 MATLAB quickParams L1691-1693）。
 
         Args:
@@ -356,12 +358,16 @@ class GurobiAdapter(BaseSolver):
             budget (float): WorkLimit 预算（work 单位）。
             gap (float): 窗口子模型允许的 MIPGap。
             tag (str): 模型名（日志定位用）。
+            bin_path (Optional[str]): 子模型 COPT bin 的保存路径；仅 COPT 后端实现，本后端忽略。
 
         Returns:
             tuple: (自由列取值 ndarray 或 None, mipgap 或 None, 状态字符串)。
         """
         m = gp.Model(f"trunc_{tag}")
         m.setParam("OutputFlag", 0)
+        # 2026-11-23：大子模型（全周期回退 ~559 万行）压 8 线程——MIP 内存随线程数线性涨，防 40 线程
+        # 顶爆提交内存（COPT 1104h 实证）；小窗口子模型维持默认全核（同 copt_adapter）
+        m.setParam("Threads", 8 if sub["A"].shape[0] < 1_000_000 else min(8, os.cpu_count()))
         m.setParam("WorkLimit", float(budget))
         m.setParam("MIPGap", gap)
         m.setParam("MIPFocus", 1)
@@ -375,6 +381,8 @@ class GurobiAdapter(BaseSolver):
         m.addMConstr(sub["A"], y, sub["sense"], sub["rhs"])
         y.Start = sub["start"]
         m.optimize()
+        print(f"[trunc-gurobi] {tag}: 停止原因={'预算用完' if m.Status == GRB.WORK_LIMIT else 'gap到' if m.Status == GRB.OPTIMAL else m.Status}，"
+              f"工作量 {m.Work:.1f}/{float(budget):.1f}，{m.Runtime:.1f}s", flush=True)
         status = {GRB.OPTIMAL: "OPTIMAL", GRB.INFEASIBLE: "INFEASIBLE",
                   GRB.INF_OR_UNBD: "INF_OR_UNBD", GRB.TIME_LIMIT: "TIME_LIMIT"}.get(m.Status, "UNKNOWN")
         if m.SolCount == 0:

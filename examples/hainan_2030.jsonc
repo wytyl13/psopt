@@ -5,6 +5,7 @@
     "timestep_h": 1,
     "periods": 8760,
     "static": {
+      "mode": "safety",
       "co2_emission_cap_t": null,
       "re_utilization_target": 0.95
     },

@@ -31,22 +31,22 @@
 }
 ```
 
-| 字段                   | 必填 | 说明                                                                         |
-| ---------------------- | ---- | ---------------------------------------------------------------------------- |
-| data                   | 是   | 后端全量数据（psopt JSON 解析结果，结构与 examples 数据同构）                |
-| params                 | 否   | 整段可省，各字段也可只传部分                                                 |
-| params.horizon         | 否   | 求解时域（小时），默认 8760                                                  |
-| params.mode            | 否   | 求解模式`annual` / `trunc`，默认 annual（两模式均支持 gurobi/copt 后端） |
-| params.window_size     | 否   | 滚动窗口长度，默认 336（仅 mode=annual）                                     |
-| params.step_size       | 否   | 滚动步长，默认 168（仅 mode=annual）                                         |
-| params.mip_gap         | 否   | MILP 相对容差，默认 0.05（仅 mode=annual）                                   |
-| params.solver          | 否   | 求解器`gurobi` / `copt` / `cplex` / `highs`，默认 gurobi                   |
-| params.trunc_win       | 否   | trunc 每窗整数决策小时数，默认 72（仅 mode=trunc）                           |
-| params.trunc_step      | 否   | trunc 每次确定的前段小时数，默认 48（仅 mode=trunc）                         |
-| params.trunc_lookahead | 否   | trunc 前瞻窗口小时数，默认 72（仅 mode=trunc）                               |
-| params.trunc_back      | 否   | trunc 回看窗口小时数，默认 24（仅 mode=trunc）                               |
-| params.trunc_gap       | 否   | trunc 窗口子模型 MIPGap，默认 0.015（仅 mode=trunc）                         |
-| params.trunc_repair    | 否   | trunc 切负荷局部修复半径（小时），默认 12（仅 mode=trunc）                   |
+| 字段                   | 必填 | 说明                                                                                   |
+| ---------------------- | ---- | -------------------------------------------------------------------------------------- |
+| data                   | 是   | 后端全量数据（psopt JSON 解析结果，结构与 examples 数据同构）详细见输入数据data说明.md |
+| params                 | 否   | 整段可省，各字段也可只传部分                                                           |
+| params.horizon         | 否   | 求解时域（小时），默认 8760                                                            |
+| params.mode            | 否   | 求解模式`annual` / `trunc`，默认 annual（两模式均支持 gurobi/copt 后端）           |
+| params.window_size     | 否   | 滚动窗口长度，默认 336（仅 mode=annual）                                               |
+| params.step_size       | 否   | 滚动步长，默认 168（仅 mode=annual）                                                   |
+| params.mip_gap         | 否   | MILP 相对容差，默认 0.05（仅 mode=annual）                                             |
+| params.solver          | 否   | 求解器`gurobi` / `copt` / `cplex` / `highs`，默认 gurobi                       |
+| params.trunc_win       | 否   | trunc 每窗整数决策小时数，默认 72（仅 mode=trunc）                                     |
+| params.trunc_step      | 否   | trunc 每次确定的前段小时数，默认 48（仅 mode=trunc）                                   |
+| params.trunc_lookahead | 否   | trunc 前瞻窗口小时数，默认 72（仅 mode=trunc）                                         |
+| params.trunc_back      | 否   | trunc 回看窗口小时数，默认 24（仅 mode=trunc）                                         |
+| params.trunc_gap       | 否   | trunc 窗口子模型 MIPGap，默认 0.015（仅 mode=trunc）                                   |
+| params.trunc_repair    | 否   | trunc 切负荷局部修复半径（小时），默认 12（仅 mode=trunc）                             |
 
 响应：
 
@@ -115,7 +115,7 @@
 
 ## POST /api/psopt/task/result
 
-取任务结果（电力平衡表）。仅 SUCCESS 可取，否则 400（同上格式，message 为"任务 xx 未完成，当前状态 RUNNING"）。
+取任务结果（电力平衡表 + 煤电检修计划）。`data` 外层结构与 scps `POST /api/scps/solve` 同构（2026-11-24 改，原 headers/rows 直接放 `data` 下，见 DECISIONS 同日条）。仅 SUCCESS 可取，否则 400（同上格式，message 为"任务 xx 未完成，当前状态 RUNNING"）。
 
 请求体：
 
@@ -130,19 +130,38 @@
   "success": true,
   "message": "ok",
   "data": {
-    "headers": ["日期", "核电", "煤电最小技术出力", "……共 28 列"],
-    "rows": [
-      ["1/1 0", 382.5, 14.85, "……"],
-      ["1/1 1", 382.5, 14.85, "……"]
+    "balance": {
+      "headers": ["日期", "核电", "煤电最小技术出力", "……共 33 列"],
+      "rows": [
+        ["1/1 0", 382.5, 14.85, "……"],
+        ["1/1 1", 382.5, 14.85, "……"]
+      ]
+    },
+    "overhaul": [
+      {"uid": "海口电厂新厂_#2", "p_nom_wan_kw": 33, "start_week": 1, "end_week": 2,
+       "start_hour": 186, "end_hour": 401, "days": 9, "source": "optimized"}
     ]
   },
   "timestamp": "2026-11-09T11:27:31.104557"
 }
 ```
 
-headers 列序：
+balance.headers 列序：
 
-> 日期、核电、煤电最小技术出力、生物质最小技术出力、气电最小技术出力、水电强迫、煤电可调、生物质可调、气电可调、启停调峰气电、一体化（风光储，无抽水）、水电可调、风电、光伏、光热、电力不足、抽水蓄能、新型储能（电池+氢+压空）、发电曲线、修正后负荷曲线、需求响应、送电曲线、本地负荷、水火备用（含电池抽蓄）、旋转备用、旋备缺口、停备缺口、电力盈亏
+> 日期、核电、煤电最小技术出力、生物质最小技术出力、气电最小技术出力、水电强迫、煤电可调、生物质可调、气电可调、启停调峰气电、新能源友好电站、光热、水电可调、风电、光伏、电力不足、压缩空气储能、抽水蓄能、氢储能、电化学储能、发电曲线、修正后负荷曲线、需求响应、送电曲线、本地负荷、热备用、旋转备用、旋备缺口、停备缺口、电力盈亏、弃风、弃光、弃水
+
+（33 列，唯一定义处 `src/solution/reporter.py::BALANCE_HEADERS`）
+
+overhaul（煤电检修计划，列集同 scps overhaul_plan.csv；按煤电数据序每台每个**完整工期**检修段一行——段长 = ceil(24×maintenance_day)，短算例中被窗末截断的段不返回；无检修输出 `[]`）：
+
+| 字段                  | 说明                                              |
+| --------------------- | ------------------------------------------------- |
+| uid                   | 煤电机组 uid                                      |
+| p_nom_wan_kw          | 装机容量（万千瓦）                                |
+| start_week / end_week | 起止周号 = 起止小时 // 168                        |
+| start_hour / end_hour | 检修起止小时下标（end_hour 含端）                 |
+| days                  | 工期天数 = (end_hour + 1 − start_hour) / 24      |
+| source                | 恒`optimized`（psopt 煤电检修时点全为内部决策） |
 
 ## POST /api/maintenance/plan
 
@@ -180,7 +199,7 @@ headers 列序：
 | data.units          | 是   | 机组列表，至少一台 participate=true；每台四键：name、capacity_wan_kw（万千瓦）、participate（bool）、fixed_cycle（null=优化定，1~4=指定第 k 年 A 级）                |
 | data.duration_table | 是   | 工期插值表，容量档左闭右开、升序不重叠；六键：cap_lo_wan_kw、cap_hi_wan_kw、level_a_days_lo/hi、level_c_days_lo/hi（天）；容量落在区间外取边界值                     |
 | params              | 否   | 整段可省                                                                                                                                                             |
-| params.solver       | 否   | 求解器`gurobi` / `copt` / `cplex` / `highs`，默认 gurobi                                                                                                                             |
+| params.solver       | 否   | 求解器`gurobi` / `copt` / `cplex` / `highs`，默认 gurobi                                                                                                     |
 
 响应（units 12 台节选；plan/workload 数组下标 y-1 对应第 y 年）：
 

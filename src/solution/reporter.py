@@ -6,6 +6,7 @@
 """
 
 import datetime
+import math
 import os
 from typing import Any, Dict
 import pandas as pd
@@ -212,6 +213,46 @@ class Reporter:
 
         return {"headers": list(BALANCE_HEADERS),
                 "rows": [[r[h] for h in BALANCE_HEADERS] for r in rows]}
+
+    def build_overhaul(self) -> list:
+        """组装煤电检修计划（列集同 scps overhaul_plan.csv，冻结约定见 DECISIONS 2026-11-24）。
+
+        按煤电数据序逐台取解 m_coal>0.5 的连续段，每段一行；无检修段的机组不出行。
+        只返回完整工期段（段长 = ceil(24×maintenance_day)，与 coal.py L 同式）：短算例无年度义务、
+        m/v 不进目标，窗尾本就停机的机组 v_mt=1 是零成本的另一组最优解，被窗末截断的段不出行。
+        psopt 煤电检修时点全为内部决策，source 恒 "optimized"。
+        # ponytail: 部分年时域 allowed[-1] < T < allowed[-1]+L 时被强制的真检修越出窗末，该段也不出行；全年时域不出现
+
+        Returns:
+            list: 每行 dict，键 uid / p_nom_wan_kw / start_week / end_week /
+                start_hour / end_hour / days / source（区间 [start_hour, end_hour+1)，
+                周号按 168h 整除，算式同 scps solution/extractor.py::_overhaul_plan_df）。
+        """
+        m = self.sol.get("m_coal", {})
+        rows = []
+        for zone in self.data.get("zones", []):
+            for unit in zone.get("coal", {}).get("units", []):
+                uid = unit["uid"]
+                L = math.ceil(24 * unit["static"]["maintenance_day"])
+                start = None
+                for t in range(self.T + 1):  # 末尾补一个False收口末段
+                    on = t < self.T and m.get((uid, t), 0.0) > 0.5
+                    if on and start is None:
+                        start = t
+                    elif not on and start is not None:
+                        if t - start == L:  # 整数比较；被窗末截断的段不出行
+                            rows.append({
+                                "uid": uid,
+                                "p_nom_wan_kw": unit["p_nom_wan_kw"],
+                                "start_week": start // 168,
+                                "end_week": (t - 1) // 168,
+                                "start_hour": start,
+                                "end_hour": t - 1,
+                                "days": (t - start) / 24,
+                                "source": "optimized",
+                            })
+                        start = None
+        return rows
 
     def _hydro_periods(self, period_type: str) -> list:
         """水电调节周期切分（与 models/hydro.py get_periods 同式，供弃水按周期均摊）。

@@ -299,21 +299,25 @@ class HighsAdapter(BaseSolver):
                           else highspy.HighsVarType.kInteger for t in vtypes])
         self.model.changeColsIntegrality(idx.size, idx, types)
 
-    def solve_submatrix(self, sub: Dict[str, Any], budget: float, gap: float, tag: str):
+    def solve_submatrix(self, sub: Dict[str, Any], budget: float, gap: float, tag: str,
+                        bin_path: Optional[str] = None):
         """passModel 矩阵灌入新建 HiGHS 实例并求解（窗口子模型）。
 
         Args:
             sub (Dict[str, Any]): 截断子模型各分量（A/rhs/sense/obj/lb/ub/vt/start）。
-            budget (float): time_limit 秒预算（Gurobi 为 work 单位，此处秒）。
+            budget (float): time_limit 秒预算（Gurobi 为 work 单位，此处秒并 ×3 换算，同 copt_adapter）。
             gap (float): 窗口子模型允许的 MIPGap。
             tag (str): 模型名（日志定位用）。
+            bin_path (Optional[str]): 子模型 COPT bin 的保存路径；仅 COPT 后端实现，本后端忽略。
 
         Returns:
             tuple: (自由列取值 ndarray 或 None, mipgap 或 None, 状态字符串)。
         """
         h = highspy.Highs()
         h.setOptionValue("output_flag", False)
-        h.setOptionValue("time_limit", float(budget))
+        # 2026-11-22：预算 ×3 换算——strategy 层预算沿 MATLAB/gurobi work 单位口径，HiGHS 当秒用且
+        # 实测 MIP 慢 ~3 倍（24h 阶段 2 MILP 684.4s ≈ gurobi 3 倍），同款依据见 copt_adapter
+        h.setOptionValue("time_limit", float(budget) * 3.0)
         h.setOptionValue("mip_rel_gap", gap)
         lp = highspy.HighsLp()
         lp.num_col_ = int(sub["lb"].size)

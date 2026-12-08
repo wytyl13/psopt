@@ -6,6 +6,7 @@
     "periods": 8760,  // 全年时段数
     "hydrology_type": "枯水年",  // 情景标记 枯水年/平水年
     "static": {
+      "mode": "safety",  // 场景标记 safety=安全保供 / prediction=促进消纳（前端展示；求解不消费）
       "co2_emission_cap_t": 60000000,  // 碳排放总量约束
       "re_utilization_target": 0.4,  // 新能源利用率约束
       "enable_re_utilization": false,  // 省级利用率开关（true=启用；短周期改用 re_utilization_period_target）
@@ -1628,7 +1629,7 @@
           {
             "uid": "压空储能1",
             "power_wan_kw": 10,
-            "energy_wan_kwh": 80,
+            "energy_wan_kwh": 40,
             "static": {
               "inv_cost_wan_yuan_per_wan_kw": 5000,  // 单位投资（万元/万千瓦 = Excel INV_COST÷1e4；LCOE 用，不进调度目标）
               "lifetime_years": 30,  // 寿命（年，Excel LIFETIME；LCOE 用）

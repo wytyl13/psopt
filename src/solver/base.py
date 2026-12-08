@@ -243,7 +243,8 @@ class BaseSolver(ABC):
         """
         raise NotImplementedError(f"{type(self).__name__} 未实现 set_vtype_bulk")
 
-    def solve_submatrix(self, sub: Dict[str, Any], budget: float, gap: float, tag: str):
+    def solve_submatrix(self, sub: Dict[str, Any], budget: float, gap: float, tag: str,
+                        bin_path: Optional[str] = None):
         """从矩阵视图新建底层子模型并求解（截断窗口的窗口子模型）。
 
         预算单位按求解器而定（Gurobi=work 单位，COPT=秒），同一数值直接传递。
@@ -253,6 +254,8 @@ class BaseSolver(ABC):
             budget (float): 求解预算（超时即停）。
             gap (float): 窗口子模型允许的 MIPGap。
             tag (str): 模型名（日志定位用）。
+            bin_path (Optional[str]): 子模型 COPT bin 的保存路径（求解前写出，同名覆盖）；
+                仅 COPT 后端实现，其他后端忽略；None 不保存。
 
         Returns:
             tuple: (自由列取值 ndarray 或 None, mipgap 或 None, 状态字符串)。

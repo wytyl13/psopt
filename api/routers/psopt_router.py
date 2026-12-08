@@ -40,7 +40,7 @@ async def task_list(tm: TaskManager = Depends(get_task_manager)):
 @router.post("/task/result")
 async def task_result(req: PsoptTaskIdReq,
                       tm: TaskManager = Depends(get_task_manager)):
-    """【取任务结果】返回电力平衡表 {"headers", "rows"}；仅 SUCCESS 状态可取。"""
+    """【取任务结果】返回 {"balance": 平衡表 {"headers", "rows"}, "overhaul": 煤电检修计划}；仅 SUCCESS 状态可取。"""
     task = tm.get(req.task_id)
     if task is None:
         raise ValueError(f"任务 {req.task_id} 不存在")

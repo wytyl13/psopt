@@ -24,3 +24,25 @@ def test_compute_summary(mini_system_data):
     expected = ((st["fuel_a"] * p_coal ** 2 + st["fuel_b"] * p_coal + st["fuel_c"] * u_coal) * 1e4
                 * st["co2_factor_t_per_t_coal"] + p_gas * gas["static"]["co2_factor_t_per_wan_kwh"]) * dt * N
     assert summary["total_co2_t"] == pytest.approx(expected)
+
+
+def test_build_overhaul():
+    """煤电检修计划：只返回完整工期段（段长 = ceil(24×maintenance_day)），每段一行 8 列；窗末截断段与无段机组不出行。"""
+    T = 400
+    data = {"system": {"periods": T, "timestep_h": 1},
+            "zones": [{"coal": {"units": [
+                {"uid": "A", "p_nom_wan_kw": 33.0, "static": {"maintenance_day": 1.0}},  # L=24
+                {"uid": "B", "p_nom_wan_kw": 35.0, "static": {"maintenance_day": 9}},     # L=216
+                {"uid": "C", "p_nom_wan_kw": 9.0, "static": {"maintenance_day": 9}}]}}]}
+    # A 两段完整；B [200,400) 共 200h < 216 被窗末截断；C 无段
+    on = list(range(24, 48)) + list(range(200, 224))
+    sol_data = {"m_coal": {("A", t): 1.0 for t in on} | {("B", t): 1.0 for t in range(200, T)}}
+
+    rows = Reporter(sol_data, data).build_overhaul()
+
+    assert [(r["uid"], r["start_hour"], r["end_hour"]) for r in rows] == [("A", 24, 47), ("A", 200, 223)]
+    assert [(r["start_week"], r["end_week"]) for r in rows] == [(0, 0), (1, 1)]  # 周号 = 小时 // 168
+    row = rows[1]
+    assert list(row) == ["uid", "p_nom_wan_kw", "start_week", "end_week",
+                         "start_hour", "end_hour", "days", "source"]
+    assert (row["p_nom_wan_kw"], row["days"], row["source"]) == (33.0, 1.0, "optimized")

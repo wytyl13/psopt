@@ -11,6 +11,9 @@ COPT 求解器适配器。
 """
 
 from typing import Any, Dict, List, Optional
+import ctypes
+import os
+from pathlib import Path
 import numpy as np
 import scipy.sparse as sp
 from .base import BaseSolver
@@ -21,6 +24,26 @@ try:
     COPT_AVAILABLE = True
 except ImportError:
     COPT_AVAILABLE = False
+
+
+def _total_mem_mb() -> Optional[int]:
+    """物理总内存（MB）；非 Windows 或读取失败返回 None。"""
+    if os.name != "nt":
+        return None
+
+    class _MemStatus(ctypes.Structure):
+        # MEMORYSTATUSEX 全字段（dwLength 须先置结构大小，GlobalMemoryStatusEx 才写入）
+        _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+    st = _MemStatus()
+    st.dwLength = ctypes.sizeof(_MemStatus)
+    if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+        return int(st.ullTotalPhys // (1024 * 1024))
+    return None
 
 
 class CoptAdapter(BaseSolver):
@@ -60,6 +83,8 @@ class CoptAdapter(BaseSolver):
         # 创建环境与模型；日志文件用 Model.setLogFile（EnvrConfig.Set 不校验未知名、静默失效）
         self.env = cp.Envr()
         self.model = self.env.createModel("psopt")
+        # 2026-11-22：Threads 用满逻辑核——COPT Threads=-1 自动模式实测封 8（服务器 40 核也只开 8）
+        self.model.setParam(COPT.Param.Threads, os.cpu_count())
 
         # 行右端项与符号自记（COPT 无读回接口，get_matrix 依赖此表）；
         # 目标常数同理（对应 Gurobi 的 ObjCon）
@@ -389,24 +414,47 @@ class CoptAdapter(BaseSolver):
             var.vtype = self._VTYPE_MAP[vtype]
 
 
-    def solve_submatrix(self, sub: Dict[str, Any], budget: float, gap: float, tag: str):
+    def solve_submatrix(self, sub: Dict[str, Any], budget: float, gap: float, tag: str,
+                        bin_path: Optional[str] = None):
         """建 COPT 子模型并求解（矩阵经 loadMatrix 一次灌入，热启动 setMipStart）。
 
         Gurobi 版的 MIPFocus/Heuristics/DualReductions 无 COPT 对应参数，不设。
 
         Args:
             sub (Dict[str, Any]): 截断子模型各分量（A/rhs/sense/obj/lb/ub/vt/start）。
-            budget (float): TimeLimit 预算（秒；Gurobi 侧同数值为 work 单位）。
+            budget (float): TimeLimit 预算（秒；Gurobi 侧同数值为 work 单位，适配器内 ×3 换算，
+                依据 COPT 本题实测慢 2~3 倍：168h 求解段 340s vs 483s、8760 全程 ~4h vs ~13h）。
             gap (float): 窗口子模型允许的 MIPGap（RelGap）。
             tag (str): 模型名（日志定位用）。
+            bin_path (Optional[str]): 子模型 COPT bin 的保存路径（求解前写出，目录不存在自动建，
+                同名覆盖；bin 含模型与求解参数，不含 MIP start 和变量名）；None 不保存。
 
         Returns:
             tuple: (自由列取值 ndarray 或 None, mipgap 或 None, 状态字符串)。
         """
         m = self.env.createModel(f"trunc_{tag}")
         m.setParam(COPT.Param.Logging, 0)
-        m.setParam(COPT.Param.TimeLimit, float(budget))
+        # 2026-11-22：窗口子模型同主模型，Threads 用满逻辑核（自动模式封 8 见 __init__ 同日注释）。
+        # 2026-11-23：大子模型（全周期回退 ~559 万行）压回 8 线程——MIP 内存随线程数线性涨，
+        # 40 线程顶爆服务器提交内存（1104h 实测 COPT_ERROR: MEMORY），8 为 11-22 两次回退成功实证值
+        _threads = os.cpu_count() if sub["A"].shape[0] < 1_000_000 else min(8, os.cpu_count())
+        m.setParam(COPT.Param.Threads, _threads)
+        # 2026-11-22：预算 ×3 换算——strategy 层预算沿 MATLAB/gurobi work 单位口径，COPT 当秒用且实测慢
+        # 2~3 倍，同数值对 COPT 不公平（8760 部分窗口吃满预算超时收工、gap 2~3% 被采信）
+        m.setParam(COPT.Param.TimeLimit, float(budget) * 3.0)
         m.setParam(COPT.Param.RelGap, gap)
+        # 2026-11-22：COPT 8760 trunc 两个专项（决策见同日会话）——
+        # MemLimit：内存到顶优雅停（返回状态），替代 OOM 抛 CoptError 杀进程（全周期回退档 5.6M 行实测必触顶）。
+        # 单位 MB（实测：10/100 秒退无解，1024 起正常）。2026-11-23：写死 10240（笔记本 15.7G 口径）把服务器
+        # 128G 也封在 10G，回退档必触顶、死角窗三档全败（1104h 实测），改按物理内存 ×0.65 自动定：
+        # 笔记本约 10.4G 与原值相当（主进程约 3G 留余量），服务器约 85G 回退档放行；读不到则不设
+        # RoundingHeurLevel/FAPHeurLevel：取整启发式/可行性泵拉满，治"窗口可行但默认启发式找不到整数可行解"
+        # （2026-11-22 诊断：1776h 供暖边界窗可行——上一窗接受解即可行点，COPT 三档 1080s 无 incumbent）
+        _mem = _total_mem_mb()
+        if _mem:
+            m.setParam(COPT.Param.MemLimit, _mem * 0.65)
+        m.setParam(COPT.Param.RoundingHeurLevel, 3)
+        m.setParam(COPT.Param.FAPHeurLevel, 4)
         # '<'/'>'/'=' → 行区间 [row_lb, row_ub]（loadMatrix 口径）
         rhs = sub["rhs"].astype(float)
         sense = sub["sense"]
@@ -416,6 +464,10 @@ class CoptAdapter(BaseSolver):
         row_lb[eq], row_ub[eq] = rhs[eq], rhs[eq]
         m.loadMatrix(sub["obj"], sub["A"].tocsc(), row_lb, row_ub,
                      sub["lb"], sub["ub"], vtype=sub["vt"])
+        if bin_path:
+            # 窗口子模型存档（run_full --trunc-save-bin）：写的就是下面要解的这个模型
+            Path(bin_path).parent.mkdir(parents=True, exist_ok=True)
+            m.writeBin(bin_path)
         if sub["start"] is not None:
             # 整数列取整后再喂 MIP start：Gurobi 会内部修复分数起点，
             # COPT 遇分数整数起点大概率整份丢弃，热启动失效（168h 首窗 gap 77% 的根因）
@@ -423,7 +475,11 @@ class CoptAdapter(BaseSolver):
             int_cols = np.isin(sub["vt"], ["B", "I"])
             start[int_cols] = np.round(start[int_cols])
             m.setMipStart(m.getVars(), list(start))
-        m.solve()
+        # 2026-11-22：求解异常（如超 MemLimit 前的内存分配失败）按该档失败处理，不再裸崩丢整跑进度
+        try:
+            m.solve()
+        except cp.CoptError as exc:
+            return None, None, f"COPT_ERROR:{exc}"
         status_map = {
             COPT.OPTIMAL: "OPTIMAL",
             COPT.INFEASIBLE: "INFEASIBLE",

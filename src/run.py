@@ -6,7 +6,7 @@
 @File    : run.py
 
 psopt 算法包唯一入口（服务层与脚本共用）。
-两个入口：run_optimization 主调度模型（数据 dict 进，电力平衡表 dict 出；
+两个入口：run_optimization 主调度模型（数据 dict 进，{balance 平衡表, overhaul 检修计划} dict 出；
 全流程：水电月度展开 → 时序截断 → 校验 → 建模 → 五阶段滚动求解 → 结果提取 → 平衡表组装）；
 run_maintenance_plan 检修前置模型（检修规划输入 dict 进，规划结果 dict 出）。
 """
@@ -85,7 +85,9 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
         trunc_repair (int): trunc 模式切负荷局部修复半径（小时），默认 12（仅 mode='trunc'）。
 
     Returns:
-        dict: 平衡表 {"headers": 列名列表, "rows": 行数组列表}。
+        dict: {"balance": 平衡表 {"headers": 列名列表, "rows": 行数组列表},
+            "overhaul": 煤电检修计划行列表（8 列，见 API.md result 接口）}。
+        外层结构与 scps 同构（DECISIONS 2026-11-24）。
     """
     if mode not in ("annual", "trunc"):
         raise ValueError(f"未知求解模式: {mode}")
@@ -128,7 +130,8 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
         raise ValueError(f"未知求解模式: {mode}")
 
     sol = SolutionExtractor(model).extract_all()
-    return Reporter(sol, raw).build_balance_table()
+    reporter = Reporter(sol, raw)
+    return {"balance": reporter.build_balance_table(), "overhaul": reporter.build_overhaul()}
 
 
 def run_maintenance_plan(raw: Dict[str, Any], solver: str = "gurobi",

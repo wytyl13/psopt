@@ -15,6 +15,7 @@ Expr 壳把 +、-、* 运算透传给 _solver_object 自身——int 索引透�
 """
 
 import itertools
+import os
 import time
 from typing import Any, Dict, List, Optional
 
@@ -409,7 +410,7 @@ class CplexAdapter(BaseSolver):
                                         for v, t in zip(vars, vtypes)])
 
     def solve_submatrix(self, sub: Dict[str, Any], budget: float, gap: float,
-                        tag: str):
+                        tag: str, bin_path: Optional[str] = None):
         """建 CPLEX 子模型并求解（矩阵逐行 SparsePair 灌入，热启动 MIP_starts）。
 
         Gurobi 版的 MIPFocus/Heuristics/DualReductions 无 CPLEX 对应参数，不设
@@ -420,6 +421,7 @@ class CplexAdapter(BaseSolver):
             budget (float): timelimit 预算（秒；Gurobi 侧同数值为 work 单位）。
             gap (float): 窗口子模型允许的 MIPGap（mip.tolerances.mipgap）。
             tag (str): 模型名（日志定位用）。
+            bin_path (Optional[str]): 子模型 COPT bin 的保存路径；仅 COPT 后端实现，本后端忽略。
 
         Returns:
             tuple: (自由列取值 ndarray 或 None, mipgap 或 None, 状态字符串)。
@@ -430,6 +432,10 @@ class CplexAdapter(BaseSolver):
         m.set_warning_stream(None)
         m.parameters.timelimit.set(float(budget))
         m.parameters.mip.tolerances.mipgap.set(gap)
+        # 2026-11-23：大子模型（全周期回退 ~559 万行）压 8 线程——MIP 内存随线程数线性涨，防 40 线程
+        # 顶爆提交内存（COPT 1104h 实证）；小窗口子模型维持默认全核（同 copt_adapter）
+        m.parameters.threads.set(
+            os.cpu_count() if sub["A"].shape[0] < 1_000_000 else min(8, os.cpu_count()))
         # inf 夹到 cplex 无穷量级（1e20），矩阵分量可能来自外部 ndarray
         lb = np.maximum(sub["lb"], -cplex.infinity)
         ub = np.minimum(sub["ub"], cplex.infinity)

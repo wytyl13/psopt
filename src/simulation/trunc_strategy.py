@@ -10,6 +10,7 @@
 """
 
 from typing import List, Optional
+import os
 import numpy as np
 
 from ..core.model import Model
@@ -87,8 +88,9 @@ class TruncWindowStrategy:
     def __init__(self, model: Model, window_hours: int = 72, step_hours: int = 48,
                  lookahead_hours: int = 72, back_hours: int = 24,
                  window_work: float = 120.0, window_gap: float = 0.015,
-                 retry_factors: tuple = (1.0, 3.0, 9.0), repair_radius: int = 12,
-                 feasibility_tol: float = 1e-4, integrality_tol: float = 1e-5) -> None:
+                 retry_factors: tuple = (1.0, 3.0), repair_radius: int = 12,
+                 feasibility_tol: float = 1e-4, integrality_tol: float = 1e-5,
+                 bin_dir: Optional[str] = None) -> None:
         """保存模型与参数（默认值即 MATLAB L55-66 口径）。
 
         Args:
@@ -100,10 +102,13 @@ class TruncWindowStrategy:
             window_work (float): 每窗最低求解预算（Gurobi=work 单位，COPT=秒；
                 按 LP 代价自适应放大）。
             window_gap (float): 窗口子模型允许的 MIPGap。
-            retry_factors (tuple): 逐级预算倍数；用尽后释放上一段再回退全周期模型。
+            retry_factors (tuple): 逐级预算倍数（2026-11-22 由 MATLAB 原版 (1,3,9) 精简：纯加时
+                无一例救回过卡窗，末档机制自动带上"反悔上一窗 48h"才是对症药）；用尽后回退全周期模型。
             repair_radius (int): 切负荷局部修复半径（小时）。
             feasibility_tol (float): 矩阵可行性容差。
             integrality_tol (float): 整数列取整偏差容差。
+            bin_dir (Optional[str]): 窗口子模型 COPT bin 的保存目录（仅 COPT 后端）；
+                None 不保存。
 
         Returns:
             None
@@ -121,6 +126,7 @@ class TruncWindowStrategy:
         self.repair_radius = repair_radius
         self.feasibility_tol = feasibility_tol
         self.integrality_tol = integrality_tol
+        self.bin_dir = bin_dir
         # 阶段耗时（秒）与最终成本：run() 各阶段填，供 run_full 写 meta.json
         self.stage_times: dict = {}
         self.final_cost = None
@@ -219,35 +225,68 @@ class TruncWindowStrategy:
         mt_cols = cols_of("v_mt_coal") if "v_mt_coal" in model._vars else np.array([], dtype=int)
 
         x, next_first, stats, lower, lp_work = None, 0, [], None, 0.0
+        fixed_m = np.array([])
 
-        # ── 阶段 1：全周期松弛 LP 出下界与起始解（L1722-1736）──
-        t0 = time.time()
-        model.relax_integers()
-        st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
-        if st != "OPTIMAL":
-            raise RuntimeError(f"全周期松弛 LP 状态 {st}，模式 B 无法开始（查求解日志）")
-        lower = model.get_objval()
-        x = model.get_solution()
-        lp_work = model.solver.get_work()  # Gurobi=work 单位，COPT=秒
-        self.stage_times["阶段1_LP下界"] = round(time.time() - t0, 1)
-        print(f"[trunc] LP 下界 {lower:.2f}（预算基准 {lp_work:.1f}）。")
+        # 2026-11-22 临时检查点（COPT 8760 难窗迭代用；不设环境变量即零影响）：
+        # PSOPT_TRUNC_CKPT=<路径> 存在即载入，跳过阶段 1/2 与已过窗口直接续跑；
+        # 阶段 2 结束后与每窗接受后覆盖存档（x/fixed_m/next_first/stats/lower/lp_work/stage_times）
+        ckpt = os.environ.get("PSOPT_TRUNC_CKPT")
 
-        # ── 阶段 2：检修阶段，仅 v_mt_coal 留整数，解后按 round 固定（L1737-1753）──
-        if mt_cols.size:
+        def ckpt_save():
+            if not ckpt:
+                return
+            np.savez_compressed(ckpt, x=x, fixed_m=fixed_m, next_first=next_first,
+                                lower=lower, lp_work=lp_work,
+                                stats=np.array(stats, dtype=float),
+                                stage_times=np.array(self.stage_times, dtype=object))
+            print(f"[trunc] 检查点已存（next_first={next_first}）。")
+
+        if ckpt and os.path.exists(ckpt):
+            d = np.load(ckpt, allow_pickle=True)
+            if d["x"].shape != (n,):
+                raise RuntimeError(f"检查点变量数 {d['x'].shape[0]} != 当前模型 {n}，请删检查点换路径")
+            x = d["x"]
+            next_first, lower, lp_work = int(d["next_first"]), float(d["lower"]), float(d["lp_work"])
+            stats = [list(r) for r in d["stats"]]
+            self.stage_times.update(d["stage_times"].item())
+            fixed_m = d["fixed_m"]
+            if fixed_m.size:
+                lb[mt_cols], ub[mt_cols] = fixed_m, fixed_m
+            # 模型状态对齐新鲜流程的阶段 2 末尾（全松弛 + 检修列回 B），供阶段 3 起使用
+            model.relax_integers()
+            if mt_cols.size:
+                model.set_vtype_bulk([column_vars[c] for c in mt_cols], ["B"] * mt_cols.size)
+            print(f"[trunc] 检查点载入：next_first={next_first}，跳过阶段 1/2 与已过窗口。")
+        else:
+            # ── 阶段 1：全周期松弛 LP 出下界与起始解（L1722-1736）──
             t0 = time.time()
-            model.set_vtype_bulk([column_vars[c] for c in mt_cols], ["B"] * mt_cols.size)
-            st = model.solve({"WorkLimit": max(360.0, 4.0 * lp_work), "MIPGap": self.window_gap,
-                              "MIPFocus": 1, "Heuristics": 0.2, "DualReductions": 0})
-            if not model.solver.has_solution():
-                raise RuntimeError(f"煤电检修安排阶段未获可行解（{st}），不采用无检修替代结果")
-            xm = model.get_solution()
-            if not (self._feasible(A, rhs, sense, lb, ub, xm) and self._integrality_ok(xm, mt_cols)):
-                raise RuntimeError("检修阶段解未过全矩阵可行性或整数性核对")
-            x = xm
-            self.stage_times["阶段2_检修MIP"] = round(time.time() - t0, 1)
-            print(f"[trunc] 检修安排已定（{int(np.round(x[mt_cols]).sum())} 台开工，状态 {st}）。")
-            fixed_m = np.round(x[mt_cols])
-            lb[mt_cols], ub[mt_cols] = fixed_m, fixed_m  # 快照固定，各窗与最终 LP 均沿用
+            model.relax_integers()
+            st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
+            if st != "OPTIMAL":
+                raise RuntimeError(f"全周期松弛 LP 状态 {st}，模式 B 无法开始（查求解日志）")
+            lower = model.get_objval()
+            x = model.get_solution()
+            lp_work = model.solver.get_work()  # Gurobi=work 单位，COPT=秒
+            self.stage_times["阶段1_LP下界"] = round(time.time() - t0, 1)
+            print(f"[trunc] LP 下界 {lower:.2f}（预算基准 {lp_work:.1f}）。")
+
+            # ── 阶段 2：检修阶段，仅 v_mt_coal 留整数，解后按 round 固定（L1737-1753）──
+            if mt_cols.size:
+                t0 = time.time()
+                model.set_vtype_bulk([column_vars[c] for c in mt_cols], ["B"] * mt_cols.size)
+                st = model.solve({"WorkLimit": max(360.0, 4.0 * lp_work), "MIPGap": self.window_gap,
+                                  "MIPFocus": 1, "Heuristics": 0.2, "DualReductions": 0})
+                if not model.solver.has_solution():
+                    raise RuntimeError(f"煤电检修安排阶段未获可行解（{st}），不采用无检修替代结果")
+                xm = model.get_solution()
+                if not (self._feasible(A, rhs, sense, lb, ub, xm) and self._integrality_ok(xm, mt_cols)):
+                    raise RuntimeError("检修阶段解未过全矩阵可行性或整数性核对")
+                x = xm
+                self.stage_times["阶段2_检修MIP"] = round(time.time() - t0, 1)
+                print(f"[trunc] 检修安排已定（{int(np.round(x[mt_cols]).sum())} 台开工，状态 {st}）。")
+                fixed_m = np.round(x[mt_cols])
+                lb[mt_cols], ub[mt_cols] = fixed_m, fixed_m  # 快照固定，各窗与最终 LP 均沿用
+            ckpt_save()
 
         # ── 预算自适应（L1754-1759）与窗口循环（L1762-1829）──
         sub_share = min(1.0, (self.back_hours + self.window_hours + self.lookahead_hours) / T)
@@ -282,8 +321,11 @@ class TruncWindowStrategy:
                     free, budget = (hours < 0) | ((hours >= lo) & (hours <= hi)), win_work * factor
                 t0 = time.time()
                 sub = self._submodel(A, rhs, sense, obj, lb_w, ub_w, vt_w, x0, free)
+                # 子模型存档（仅 COPT）：窗口档与回退档写同一文件（回退覆盖窗口），全周期回退档不存
+                win = f"win{first}-{last}"
+                bin_path = os.path.join(self.bin_dir, f"{win}.bin") if self.bin_dir and not use_full else None
                 xs, gap, last_status = model.solver.solve_submatrix(
-                    sub, budget, self.window_gap, f"win{first}-{last}#{attempt}")
+                    sub, budget, self.window_gap, f"{win}#{attempt}", bin_path)
                 if xs is not None and np.isfinite(xs).all():
                     x_new = x0.copy()
                     x_new[free] = xs
@@ -304,6 +346,7 @@ class TruncWindowStrategy:
                 next_first = first + self.step_hours
                 if last == T - 1:
                     next_first = T
+                ckpt_save()
             else:
                 raise RuntimeError(f"窗口 {first}-{last}h 各档预算未获可接受解")
 

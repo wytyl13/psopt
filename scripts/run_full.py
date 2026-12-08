@@ -25,6 +25,8 @@
   trunc 模式：--trunc-win/--trunc-step/--trunc-lookahead/--trunc-back
               （默认 72/48/72/24，即 MATLAB trunc 口径）、--trunc-gap 窗口 MIPGap（默认 0.015）、
               --trunc-repair 切负荷修复半径小时（默认 12）
+              --trunc-save-bin  窗口子模型存成 COPT bin（仅 --solver copt，默认不存；存到本次输出目录
+                                win_bin/win{首}-{末}.bin，回退档覆盖窗口档，全周期回退档不存）
   求解器日志不打印终端，实时写入 output/solve_*.log（COPT 终端无法静默）
 """
 
@@ -146,7 +148,8 @@ def main():
     --solver（gurobi/copt/cplex/highs，默认 gurobi；窗口预算单位 Gurobi=work、COPT/CPLEX/HiGHS=秒）；
     solve 模式 --win/--step（默认 336/168）、--mip-gap（默认 0.05）；
     trunc 模式 --trunc-win/--trunc-step/--trunc-lookahead/--trunc-back（默认 72/48/72/24）、
-    --trunc-gap（默认 0.015）、--trunc-repair（默认 12）。
+    --trunc-gap（默认 0.015）、--trunc-repair（默认 12）、--trunc-save-bin（窗口子模型存 COPT bin，
+    仅 solver=copt，默认不存）。
     solve/trunc 输出（log/csv/平衡表/meta.json）归档到 output/exp/{模式}_{求解器}_{周期}h/{开跑时刻}/；
     lp 模式写 output/ 根。求解器日志实时写 log 文件，不打印终端（COPT 例外，终端无法静默）。
 
@@ -170,7 +173,12 @@ def main():
     p.add_argument("--trunc-gap", type=float, default=0.015, help="trunc：窗口子模型 MIPGap，默认 0.015")
     p.add_argument("--trunc-repair", type=int, default=12,
                    help="trunc：切负荷修复半径（小时），默认 12")
+    p.add_argument("--trunc-save-bin", action="store_true",
+                   help="trunc：窗口子模型存成 COPT bin 到本次输出目录 win_bin/（仅 --solver copt；"
+                        "回退档覆盖窗口档，全周期回退档不存），默认不存")
     args = p.parse_args()
+    if args.trunc_save_bin and (args.mode != "trunc" or args.solver != "copt"):
+        p.error("--trunc-save-bin 只用于 --mode trunc --solver copt（bin 是 COPT 专属格式）")
     t0 = time.time()
 
     if args.mode == "trunc":
@@ -199,7 +207,7 @@ def main():
     # 大算例内存保险（2026-11-11 OOM 排查结论）：仅 gurobi + ≥4320h 生效，
     # 小算例保持默认多线程；Method/NodefileStart 为 Gurobi 专属参数名，COPT 不认
     if args.solver == "gurobi" and args.horizon >= 4320:
-        model.set_param("Threads", 8)          # MIP 分支并行 8 线程（2026-11-12 用户定，原 1；OOM 主源并发 LP 已由 Method=1 挡住，树超限仍落盘兜底）
+        model.set_param("Threads", os.cpu_count())  # MIP 分支并行全核（2026-11-22 由写死 8 改自动核数；2026-11-12 OOM 定案时笔记本恰 8 核，数值不变；OOM 主源并发 LP 已由 Method=1 挡住，树超限仍落盘兜底）
         model.set_param("Method", 1)           # 双对偶单纯形：避开 barrier/并发的内存开销（LP 仍单线程，多线程只作用于 MIP 分支）
         model.set_param("NodefileStart", 0.5)  # 分支树超 0.5GB 落盘（落当前目录，崩了手动清）
 
@@ -216,7 +224,8 @@ def main():
     if args.mode == "trunc":
         strategy = TruncWindowStrategy(model, window_hours=args.trunc_win, step_hours=args.trunc_step,
                                        lookahead_hours=args.trunc_lookahead, back_hours=args.trunc_back,
-                                       window_gap=args.trunc_gap, repair_radius=args.trunc_repair)
+                                       window_gap=args.trunc_gap, repair_radius=args.trunc_repair,
+                                       bin_dir=f"{out_dir}/win_bin" if args.trunc_save_bin else None)
         trunc_result = strategy.run()
     else:
         strategy = FiveStageStrategy(model, total_periods=args.horizon,

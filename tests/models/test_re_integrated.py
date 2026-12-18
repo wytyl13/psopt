@@ -69,7 +69,7 @@ def test_re_integrated_validator_and_build(empty_model, mini_system_data):
     T = data["system"]["periods"]
     assert gm.ObjCon == pytest.approx((8.0 + 2.0 * 10.0 + 1.5 * 8.0) * T / 8760)
     assert empty_model.get_var("P_fr_wind_curt")[("FR1", 0)]._solver_object.Obj == pytest.approx(0.1)
-    assert empty_model.get_var("P_fr_es_c")[("FR1", 0)]._solver_object.Obj == pytest.approx(0.025)
+    assert empty_model.get_var("P_fr_es_c")[("FR1", 0)]._solver_object.Obj == pytest.approx(0.0)
 
 
 @pytest.mark.parametrize("value", [None, 0, 1, "true"])
@@ -142,8 +142,6 @@ def test_initial_inventory_can_discharge_then_recharge(empty_model, mini_system_
 @pytest.mark.parametrize("name,value", [
     ("om_ratio_per_year", 0.0),
     ("om_ratio_per_year", 1.0),
-    ("replacement_factor", 0.0),
-    ("replacement_factor", 1.0),
 ])
 def test_re_integrated_ratio_must_be_between_zero_and_one(mini_system_data, name, value):
     data = copy.deepcopy(mini_system_data)
@@ -151,5 +149,5 @@ def test_re_integrated_ratio_must_be_between_zero_and_one(mini_system_data, name
     station["battery"][name] = value
     data["zones"][0]["re_integrated"]["stations"] = [station]
 
-    with pytest.raises(DataValidationError, match="运维比例和替换系数须在"):
+    with pytest.raises(DataValidationError, match="运维比例须在"):
         DataValidator(data, models=["re_integrated"]).validate()

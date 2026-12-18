@@ -6,15 +6,20 @@
 @File    : run.py
 
 psopt 算法包唯一入口（服务层与脚本共用）。
-两个入口：run_optimization 主调度模型（数据 dict 进，{balance 平衡表, overhaul 检修计划} dict 出；
+三个入口：run_optimization 主调度模型（数据 dict 进，{balance 平衡表, overhaul 检修计划, storage 储能逐时表,
+thermal 火电逐时表, control_moment 控制时刻表} dict 出；
 全流程：水电月度展开 → 时序截断 → 校验 → 建模 → 五阶段滚动求解 → 结果提取 → 平衡表组装）；
+run_provinces 多省入口（多省输入文件路径进，逐省调 run_optimization，结果写到输入文件旁，结果文件路径出）；
 run_maintenance_plan 检修前置模型（检修规划输入 dict 进，规划结果 dict 出）。
 """
 
+import json
 import logging
+import os
+from pathlib import Path
 from typing import Any, Dict, Optional
 
-from src.data.loader import expand_monthly_hydro
+from src.data.loader import DataLoader, expand_monthly_hydro
 from src.data.validator import DataValidator
 from src.core.model import Model
 from src.solver.gurobi_solver import GurobiAdapter
@@ -36,6 +41,7 @@ from src.simulation.strategy import FiveStageStrategy
 from src.simulation.trunc_strategy import TruncWindowStrategy
 from src.solution.extractor import SolutionExtractor
 from src.solution.reporter import Reporter
+from src.data.reserve import annotate_reserve_week_peaks
 
 logger = logging.getLogger(__name__)
 
@@ -60,23 +66,25 @@ def _truncate(obj, full: int, n: int):
 
 def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int = 336,
                      step_size: int = 168, mip_gap: float = 0.05, solver: str = "gurobi",
-                     log_file: Optional[str] = None, mode: str = "annual",
+                     log_file: Optional[str] = None, mode: str = "trunc",
                      trunc_win: int = 72, trunc_step: int = 48, trunc_lookahead: int = 72,
                      trunc_back: int = 24, trunc_gap: float = 0.015,
                      trunc_repair: int = 12) -> Dict[str, Any]:
     """全流程求解：数据规范化 → 校验 → 建模 → 求解 → 电力平衡表。
 
     Args:
-        raw (dict): 后端全量数据（JSON 解析结果；水电月度曲线在本函数内展开）。
+        raw (dict): 后端全量数据（JSON 解析结果；水电月度曲线在本函数内展开，
+            备用周峰值台账也在本函数内挂到 system.static，同 DataLoader.load）。
         horizon (int): 求解时域（小时），默认 8760；小于全年时时序截断，
             供暖日历保持全年长度（检修开工可行集按全年算）。
         window_size (int): 滚动窗口长度，默认 336（仅 mode='annual'）。
         step_size (int): 滚动步长，默认 168（仅 mode='annual'）。
         mip_gap (float): MILP 相对容差，默认 0.05（仅 mode='annual'）。
         solver (str): 求解器 'gurobi' / 'copt' / 'cplex' / 'highs'，默认 gurobi。
+            gurobi 且 horizon ≥ 4320 时设 Threads、Method、NodefileStart 三个参数控内存（同 scripts/run_full.py）。
         log_file (str): 求解日志文件路径；None 关闭日志。
-        mode (str): 求解模式，默认 'annual'（每窗解全年模型的五阶段策略）；
-            'trunc' 为截断窗口求解模式 B（MATLAB trunc 口径，全年 8760h 用）。
+        mode (str): 求解模式，默认 'trunc'（截断窗口求解模式 B，MATLAB trunc 口径，全年 8760h 用；API 默认，DECISIONS 2026-12-18）；
+            'annual' 为每窗解全年模型的五阶段策略（window_size、step_size、mip_gap 只在这时生效）。
         trunc_win (int): trunc 模式每窗整数决策小时数，默认 72（仅 mode='trunc'）。
         trunc_step (int): trunc 模式每次确定的前段小时数，默认 48（仅 mode='trunc'）。
         trunc_lookahead (int): trunc 模式前瞻窗口小时数，默认 72（仅 mode='trunc'）。
@@ -86,12 +94,15 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
 
     Returns:
         dict: {"balance": 平衡表 {"headers": 列名列表, "rows": 行数组列表},
-            "overhaul": 煤电检修计划行列表（8 列，见 API.md result 接口）}。
+            "overhaul": 煤电检修计划行列表（8 列，见 API.md result 接口），
+            "storage": 储能逐台逐时表列表，"thermal": 火电逐台逐时表 {uid: {headers, rows}},
+            "control_moment": 控制时刻表（Reporter 各 build_ 函数的说明）}。
         外层结构与 scps 同构（DECISIONS 2026-11-24）。
     """
     if mode not in ("annual", "trunc"):
         raise ValueError(f"未知求解模式: {mode}")
     expand_monthly_hydro(raw)
+    annotate_reserve_week_peaks(raw["system"], raw["zones"])  # 备用周峰值按全年负荷算（同 DataLoader.load；2026-12-18 补，截断前调）
     is_heating = raw["system"]["timeseries"]["is_heating_t"]  # 年度供暖日历，不随 horizon 截
     full = raw["system"]["periods"]
     if horizon < full:
@@ -105,6 +116,10 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
         raise ValueError(f"未知求解器: {solver}，可选 {sorted(_ADAPTERS)}")
     model = Model(solver=_ADAPTERS[solver](mip_gap=mip_gap, log_file=log_file,
                                            console_log=False))
+    if solver == "gurobi" and horizon >= 4320:  # 大算例内存保险（2026-11-11 OOM 排查结论），同 scripts/run_full.py；小算例保持默认多线程
+        model.set_param("Threads", os.cpu_count())
+        model.set_param("Method", 1)           # 双对偶单纯形：避开 barrier/并发的内存开销
+        model.set_param("NodefileStart", 0.5)  # 分支树超 0.5GB 写到当前目录的文件
     costs = []
     for zone in raw["zones"]:
         for fn in (build_coal, build_gas, build_biomass, build_nuclear, build_hydro,
@@ -131,7 +146,61 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
 
     sol = SolutionExtractor(model).extract_all()
     reporter = Reporter(sol, raw)
-    return {"balance": reporter.build_balance_table(), "overhaul": reporter.build_overhaul()}
+    balance = reporter.build_balance_table()
+    # 五项的先后同 scps 结果文件每省一段的键序（去掉不出的 order、summary），PLAN P8.2
+    return {"balance": balance, "overhaul": reporter.build_overhaul(), "storage": reporter.build_storage(),
+            "thermal": reporter.build_thermal(), "control_moment": reporter.build_control_moment(balance)}
+
+
+def run_provinces(input_path: str, log_file: Optional[str] = None, **params: Any) -> str:
+    """多省求解：读多省输入文件，逐省调 run_optimization，结果写到输入文件旁，返回结果文件路径。
+
+    Args:
+        input_path (str): 多省输入文件路径（.json / .jsonc），最外层是数组 [{省}, …]，每个元素同 run_optimization 的 raw。
+            省名取该省各分区的 province_id（各分区须相同，不同省须不同名）。
+        log_file (str): 求解日志文件路径；各省共用，None 关闭日志。
+        **params: 同 run_optimization 的求解参数（horizon、mode、solver 等）。
+
+    Returns:
+        str: 结果文件路径（输入文件名 + _result.json，同目录）。内容 {省名: run_optimization 的返回值}，
+            写成一行、不带空格；balance、storage、thermal 逐时表的数值保留 3 位小数（同 scps 结果文件）。
+
+    Raises:
+        ValueError: 文件内容不是数组；某省各分区的 province_id 不相同或为空；文件里有省名相同的省；
+            结果含 NaN、Inf（不写文件）。其余同 run_optimization。
+    """
+    with open(input_path, encoding="utf-8") as f:
+        provinces = json.loads(DataLoader(input_path)._strip_comments(f.read()))
+    if not isinstance(provinces, list) or not provinces:
+        raise ValueError(f"{input_path} 的内容必须是数组（每个元素一个省），当前 {type(provinces).__name__}")
+    result = {}
+    for i, raw in enumerate(provinces, 1):
+        if not isinstance(raw, dict):
+            raise ValueError(f"{input_path} 第 {i} 个元素不是对象（省的数据），当前 {type(raw).__name__}")
+        names = {zone["province_id"] for zone in raw["zones"]}
+        name = names.pop() if len(names) == 1 else None
+        if not name:
+            raise ValueError(f"{input_path} 第 {i} 个省各分区的 province_id 须相同且非空，当前 {sorted(map(str, names))}")
+        if name in result:
+            raise ValueError(f"{input_path} 里有省名相同的省：{name}")
+        logger.info("第 %d/%d 个省 %s：开始", i, len(provinces), name)
+        result[name] = run_optimization(raw, log_file=log_file, **params)
+    def r3(v: float) -> float:
+        return round(v, 3) + 0.0  # 加 0 去掉 -0.0（scps 结果文件里没有）
+
+    for prov in result.values():  # 只取整逐时表；控制时刻表、检修计划、储能容量不取整（同 scps）
+        prov["balance"]["rows"] = [[r[0], *(r3(v) for v in r[1:])] for r in prov["balance"]["rows"]]
+        for item in prov["storage"]:
+            item["rows"] = [[r3(v) for v in r] for r in item["rows"]]
+        for item in prov["thermal"].values():
+            item["rows"] = [[t, r3(p), u] for t, p, u in item["rows"]]
+    path = Path(input_path).with_name(f"{Path(input_path).stem}_result.json")
+    try:
+        text = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    except ValueError as e:
+        raise ValueError(f"结果含 NaN 或 Inf，不写 {path}") from e
+    path.write_text(text, encoding="utf-8")
+    return str(path)
 
 
 def run_maintenance_plan(raw: Dict[str, Any], solver: str = "gurobi",

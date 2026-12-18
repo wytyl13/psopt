@@ -2,24 +2,24 @@
 
 - 启动：`python run_server.py`（默认 192.168.2.41:9995，`--host/--port` 可改）
 - 功率单位万千瓦、电量单位万千瓦时，与后端 JSON 数据一致
-- 长耗时求解走任务式：create 拿 task_id → 轮询 status → result 取表
+- 长耗时求解走任务式：create 拿 task_id → 轮询 status → result 取结果文件路径
 - 所有接口响应统一经 make_response 包装；成功 200，参数/数据错 400（message 指明字段或原因），内部错误 500（堆栈只进服务日志）
 
 ## POST /api/psopt/task/create
 
-创建求解任务，立即返回 task_id，求解在后台串行执行（同时多个任务排队）。
+创建求解任务，立即返回 task_id，求解在后台串行执行（同时多个任务排队）。请求体的 `path`、`huji_flag`、`channels`、`chain_overrides` 四项同 scps 的 `POST /api/scps/task/create`，另多一段 `params`。
 
 请求体：
 
 ```json
 {
-  "data": { "system": "...", "zones": "..." },
+  "path": "examples/hainan_kushui_2030_prediction_shortage_noplan_provinces.jsonc",
+  "huji_flag": false,
+  "channels": [],
+  "chain_overrides": { "海南": [] },
   "params": {
     "horizon": 8760,
-    "mode": "annual",
-    "window_size": 336,
-    "step_size": 168,
-    "mip_gap": 0.05,
+    "mode": "trunc",
     "solver": "gurobi",
     "trunc_win": 72,
     "trunc_step": 48,
@@ -31,22 +31,25 @@
 }
 ```
 
-| 字段                   | 必填 | 说明                                                                                   |
-| ---------------------- | ---- | -------------------------------------------------------------------------------------- |
-| data                   | 是   | 后端全量数据（psopt JSON 解析结果，结构与 examples 数据同构）详细见输入数据data说明.md |
-| params                 | 否   | 整段可省，各字段也可只传部分                                                           |
-| params.horizon         | 否   | 求解时域（小时），默认 8760                                                            |
-| params.mode            | 否   | 求解模式`annual` / `trunc`，默认 annual（两模式均支持 gurobi/copt 后端）           |
-| params.window_size     | 否   | 滚动窗口长度，默认 336（仅 mode=annual）                                               |
-| params.step_size       | 否   | 滚动步长，默认 168（仅 mode=annual）                                                   |
-| params.mip_gap         | 否   | MILP 相对容差，默认 0.05（仅 mode=annual）                                             |
-| params.solver          | 否   | 求解器`gurobi` / `copt` / `cplex` / `highs`，默认 gurobi                       |
-| params.trunc_win       | 否   | trunc 每窗整数决策小时数，默认 72（仅 mode=trunc）                                     |
-| params.trunc_step      | 否   | trunc 每次确定的前段小时数，默认 48（仅 mode=trunc）                                   |
-| params.trunc_lookahead | 否   | trunc 前瞻窗口小时数，默认 72（仅 mode=trunc）                                         |
-| params.trunc_back      | 否   | trunc 回看窗口小时数，默认 24（仅 mode=trunc）                                         |
-| params.trunc_gap       | 否   | trunc 窗口子模型 MIPGap，默认 0.015（仅 mode=trunc）                                   |
-| params.trunc_repair    | 否   | trunc 切负荷局部修复半径（小时），默认 12（仅 mode=trunc）                             |
+| 字段                   | 必填 | 说明                                                                                                                   |
+| ---------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------- |
+| path                   | 是   | 多省输入文件在服务器上的路径（.json / .jsonc），内容是数组`[{省}, …]`；每个元素的结构见 `doc/输入数据data说明.md` |
+| huji_flag              | 是   | 是否做省间互济；psopt 不读，填 false                                                                                   |
+| channels               | 否   | 省间互济通道；psopt 不读，不传按空数组                                                                                 |
+| chain_overrides        | 否   | 第一阶段执行链表`{省名: [行…]}`；psopt 不读                                                                         |
+| params                 | 否   | psopt 求解参数，整段可省，各字段也可只传部分（scps 的请求体没有这一段）                                                |
+| params.horizon         | 否   | 求解时域（小时），默认 8760                                                                                            |
+| params.mode            | 否   | 求解模式`trunc` / `annual`，默认 trunc（两模式均支持 gurobi/copt/cplex/highs）                                     |
+| params.window_size     | 否   | 滚动窗口长度，默认 336（仅 mode=annual）                                                                               |
+| params.step_size       | 否   | 滚动步长，默认 168（仅 mode=annual）                                                                                   |
+| params.mip_gap         | 否   | MILP 相对容差，默认 0.05（仅 mode=annual）                                                                             |
+| params.solver          | 否   | 求解器`gurobi` / `copt` / `cplex` / `highs`，默认 gurobi                                                       |
+| params.trunc_win       | 否   | trunc 每窗整数决策小时数，默认 72（仅 mode=trunc）                                                                     |
+| params.trunc_step      | 否   | trunc 每次确定的前段小时数，默认 48（仅 mode=trunc）                                                                   |
+| params.trunc_lookahead | 否   | trunc 前瞻窗口小时数，默认 72（仅 mode=trunc）                                                                         |
+| params.trunc_back      | 否   | trunc 回看窗口小时数，默认 24（仅 mode=trunc）                                                                         |
+| params.trunc_gap       | 否   | trunc 窗口子模型 MIPGap，默认 0.015（仅 mode=trunc）                                                                   |
+| params.trunc_repair    | 否   | trunc 切负荷局部修复半径（小时），默认 12（仅 mode=trunc）                                                             |
 
 响应：
 
@@ -54,13 +57,15 @@
 {"success": true, "message": "任务已提交", "data": {"task_id": "cb488266e845"}, "timestamp": "2026-11-09T11:27:25.104557"}
 ```
 
-缺必填字段（如 data）→ 400：
+缺必填字段 → 400：
 
 ```json
-{"success": false, "message": "请求参数错误: body.data: Field required", "data": null, "timestamp": "2026-11-09T11:30:41.108916"}
+{"success": false, "message": "请求参数错误: body.path: Field required", "data": null, "timestamp": "2026-12-18T10:43:21.483649"}
 ```
 
-注意：数据校验在后台任务内执行，校验失败不体现在 create 响应，看 status 的 `FAILED`。
+（缺 `huji_flag` 时 message 是 `请求参数错误: body.huji_flag: Field required`；只带旧的 `data` 也是按缺 `path` 报。）
+
+注意：读文件和数据校验在后台任务内执行（文件不存在、内容不是数组、校验不过），create 的响应里看不出，看 status 的 `FAILED`。
 
 ## POST /api/psopt/task/status
 
@@ -115,7 +120,7 @@
 
 ## POST /api/psopt/task/result
 
-取任务结果（电力平衡表 + 煤电检修计划）。`data` 外层结构与 scps `POST /api/scps/solve` 同构（2026-11-24 改，原 headers/rows 直接放 `data` 下，见 DECISIONS 同日条）。仅 SUCCESS 可取，否则 400（同上格式，message 为"任务 xx 未完成，当前状态 RUNNING"）。
+取任务结果：只返回结果文件的路径（2026-12-18 改，原直接返回结果内容，见 DECISIONS 同日条）。结果文件是输入文件旁的 `<输入文件名>_result.json`，求解完时写好，一行、不带空格。仅 SUCCESS 可取，否则 400（同上格式，message 为"任务 xx 未完成，当前状态 RUNNING"）。
 
 请求体：
 
@@ -123,45 +128,66 @@
 {"task_id": "cb488266e845"}
 ```
 
-响应（rows 节选，实际 horizon 行；首列日期字符串 `"月/日 时"`，其余数值不四舍五入）：
+响应：
 
 ```json
 {
   "success": true,
   "message": "ok",
-  "data": {
-    "balance": {
-      "headers": ["日期", "核电", "煤电最小技术出力", "……共 33 列"],
-      "rows": [
-        ["1/1 0", 382.5, 14.85, "……"],
-        ["1/1 1", 382.5, 14.85, "……"]
-      ]
-    },
-    "overhaul": [
-      {"uid": "海口电厂新厂_#2", "p_nom_wan_kw": 33, "start_week": 1, "end_week": 2,
-       "start_hour": 186, "end_hour": 401, "days": 9, "source": "optimized"}
-    ]
-  },
+  "data": {"path": "examples/hainan_kushui_2030_prediction_shortage_noplan_provinces_result.json"},
   "timestamp": "2026-11-09T11:27:31.104557"
 }
 ```
 
+### 结果文件内容
+
+最外层 `{省名: 结果}`，省名取各省分区的 `province_id`。每省五项，先后固定：
+
+| 项             | 内容                                         |
+| -------------- | -------------------------------------------- |
+| balance        | 电力平衡表`{"headers": 列名, "rows": 行}`  |
+| overhaul       | 煤电检修计划，行列表                         |
+| storage        | 储能逐台逐时表，每台一项                     |
+| thermal        | 火电逐台逐时表`{uid: {"headers", "rows"}}` |
+| control_moment | 控制时刻表                                   |
+
+balance：每小时一行，共 horizon 行；首列 hour 是时刻字符串 `"月/日 时"`，其余是数值（功率万kW），保留 3 位小数。
+
 balance.headers 列序：
 
-> 日期、核电、煤电最小技术出力、生物质最小技术出力、气电最小技术出力、水电强迫、煤电可调、生物质可调、气电可调、启停调峰气电、新能源友好电站、光热、水电可调、风电、光伏、电力不足、压缩空气储能、抽水蓄能、氢储能、电化学储能、发电曲线、修正后负荷曲线、需求响应、送电曲线、本地负荷、热备用、旋转备用、旋备缺口、停备缺口、电力盈亏、弃风、弃光、弃水
+> hour、核电、煤电最小技术出力、生物质最小技术出力、气电最小技术出力、水电强迫、煤电可调、生物质可调、气电可调、启停调峰气电、新能源友好电站、光热、水电可调、风电、光伏、电力不足、压缩空气储能、抽水蓄能、氢储能、电化学储能、发电曲线、修正后负荷曲线、需求响应、送电曲线、本地负荷、热备用需求、热备用、冷备用、电力盈亏、弃风、弃光、弃水、新能源友好电站弃电、净负荷
 
-（33 列，唯一定义处 `src/solution/reporter.py::BALANCE_HEADERS`）
-
+（34 列，列名、列序同 scps；唯一定义处 `src/solution/reporter.py::BALANCE_HEADERS`，各列算式见 `doc/电力平衡表字段对照.md`）
 overhaul（煤电检修计划，列集同 scps overhaul_plan.csv；按煤电数据序每台每个**完整工期**检修段一行——段长 = ceil(24×maintenance_day)，短算例中被窗末截断的段不返回；无检修输出 `[]`）：
 
-| 字段                  | 说明                                              |
-| --------------------- | ------------------------------------------------- |
-| uid                   | 煤电机组 uid                                      |
-| p_nom_wan_kw          | 装机容量（万千瓦）                                |
-| start_week / end_week | 起止周号 = 起止小时 // 168                        |
-| start_hour / end_hour | 检修起止小时下标（end_hour 含端）                 |
-| days                  | 工期天数 = (end_hour + 1 − start_hour) / 24      |
-| source                | 恒`optimized`（psopt 煤电检修时点全为内部决策） |
+| 字段                                                                                                                                                                                                                                 | 说明                                              |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
+| uid                                                                                                                                                                                                                                  | 煤电机组 uid                                      |
+| p_nom_wan_kw                                                                                                                                                                                                                         | 装机容量（万千瓦）                                |
+| start_week / end_week                                                                                                                                                                                                                | 起止周号 = 起止小时 // 168                        |
+| start_hour / end_hour                                                                                                                                                                                                                | 检修起止小时下标（end_hour 含端）                 |
+| days                                                                                                                                                                                                                                 | 工期天数 = (end_hour + 1 − start_hour) / 24      |
+| source                                                                                                                                                                                                                               | 恒`optimized`（psopt 煤电检修时点全为内部决策） |
+| thermal：每台`{"headers": [hour, 出力, 开机标记], "rows": [[hour, 出力, 开机标记], …]}`，每小时一行；hour 是从 0 起的小时序号，出力 万kW 保留 3 位小数，开机标记 0 停机、1 开机。键的先后是煤电、气电、生物质，各类里同输入顺序。 |                                                   |
+
+storage：每台 `{"uid", "headers", "rows", "energy_wan_kwh", "energy_min_wan_kwh", "energy_max_wan_kwh"}`；`headers` 是 `[hour, 充电功率, 放电功率, 期初储量, 期末储量, 期末SOC]`，rows 每小时一行，功率 万kW、储量 万kWh 保留 3 位小数；三项容量是 万kWh，不取整。先后是电化学、压缩空气、抽水蓄能、氢。scps 这张表另有 14 列扫描中间量，psopt 不出。
+
+control_moment：控制时刻是电力盈亏最小的小时（并列时依次比缺电、热备缺口 + 冷备缺口、本地负荷、储能放电，仍并列取最早的）。12 个键的数值都不取整：
+
+| 键                 | 说明                                                                                                                                                       |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 控制时刻           | 写法同平衡表首列                                                                                                                                           |
+| 全社会最大负荷     | 全时域本地负荷的最大值                                                                                                                                     |
+| 控制时刻负荷       | 控制时刻的本地负荷                                                                                                                                         |
+| 负荷率             | 控制时刻负荷 ÷ 全社会最大负荷                                                                                                                             |
+| 用户侧调节能力     | 各需求响应企业最大潜力之和                                                                                                                                 |
+| 电力供应充裕度     | （有效顶峰能力 + 用户侧调节能力）÷ 控制时刻负荷；有效顶峰能力是各类电源扣检修、受阻后能发的出力，算法见`src/solution/reporter.py::build_control_moment` |
+| 电力盈亏           | 控制时刻的电力盈亏 = 热备盈余 + 冷备盈余 − 热备缺口 − 冷备缺口 − 缺电                                                                                   |
+| 缺电               | 控制时刻的电力不足，正数                                                                                                                                   |
+| 热备缺口、冷备缺口 | max(需求 − 备用, 0)                                                                                                                                       |
+| 热备盈余、冷备盈余 | max(备用 − 需求, 0)                                                                                                                                       |
+
+scps 结果里每省的 order、summary、mutual_aid 和顶层「省间互济」，psopt 不出。
 
 ## POST /api/maintenance/plan
 

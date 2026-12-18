@@ -79,7 +79,10 @@ class TruncWindowStrategy:
     全周期松弛 LP 出下界与起始解 → 检修阶段（仅 v_mt_coal 留整数，解后按 round 固定）
     → 滚动截断窗口定启停（[窗首-回看, 窗末+前瞻] 列可调，其余按当前解代入右端项，
     只含固定列的行删除；年度电量/检修义务类约束自动变剩余预算）
+（第 1 次拿到可行解但间隙没到设定值时，同一子模型预算 ×3 再解一次，取间隙小的）
     → 固定全部整数后全周期 LP → 存在切负荷时 ±repair_radius 小时局部零切负荷修复
+    → 备用缺口修正（缺口小时前后 ±repair_radius 的 0/1 放开、切负荷不得增加；先硬性清零、
+    再成本比价，全周期 LP 目标下降才采用）
     → 全矩阵终检与对 LP 下界的 gap。与 MATLAB 的差异：无 z_th 分段重选（本项目 δ
     连续、无分段状态变量）、无累计启停计数列（无平移组机制）、无二次项/一般约束
     （2026-11-09 已 MILP 化），模型恒可截断。
@@ -192,7 +195,9 @@ class TruncWindowStrategy:
         Returns:
             dict: {"x": 全周期解, "objval": 最终目标值, "lower_bound": LP 下界,
                    "gap_bound": 对下界相对 gap, "window_stats": 每窗统计行列表,
-                   "repair_applied": 是否触发并接受零切负荷修复}
+                   "repair_applied": 是否触发并接受零切负荷修复,
+                   "reserve_repair_applied": 是否采用备用缺口修正,
+                   "reserve_short_hours_before"/"reserve_short_hours_after": 修正前/后热、冷备用缺口小时数 [热, 冷]}
         """
         model = self.model
         mt = model.get_matrix()
@@ -295,7 +300,8 @@ class TruncWindowStrategy:
         print(f"[trunc] 窗口基础预算 {win_work:.1f}（Gurobi=work/COPT=秒，全周期回退 {full_work:.1f}）。")
 
         n_attempt = len(self.retry_factors) + 1  # 各档预算之后再回退一次全周期模型
-        t0 = time.time()
+        t_loop = time.time()  # 整个窗口循环的计时起点（t0 在每档尝试前重置）
+        t0 = t_loop
         while next_first < T:
             first = next_first
             last = min(T - 1, first + self.window_hours - 1)
@@ -324,23 +330,42 @@ class TruncWindowStrategy:
                 # 子模型存档（仅 COPT）：窗口档与回退档写同一文件（回退覆盖窗口），全周期回退档不存
                 win = f"win{first}-{last}"
                 bin_path = os.path.join(self.bin_dir, f"{win}.bin") if self.bin_dir and not use_full else None
-                xs, gap, last_status = model.solver.solve_submatrix(
-                    sub, budget, self.window_gap, f"{win}#{attempt}", bin_path)
-                if xs is not None and np.isfinite(xs).all():
+                best, retried = None, False  # best=(解, gap, 状态)
+                while True:
+                    xs, gap, last_status = model.solver.solve_submatrix(
+                        sub, budget * (3 if retried else 1), self.window_gap,
+                        f"{win}#{attempt}" + ("r" if retried else ""), bin_path)
+                    if xs is None or not np.isfinite(xs).all():
+                        break
                     x_new = x0.copy()
                     x_new[free] = xs
                     active = is_int & (hours >= 0) & (hours <= last)
-                    if self._feasible(A, rhs, sense, lb_w, ub_w, x_new) and self._integrality_ok(x_new, active):
-                        x = x_new
-                        accepted = True
-                        stats.append([first, last, repair_first,
-                                      int((is_int & ~fixed_mask & ~future_mask).sum()),
-                                      time.time() - t0, gap if gap is not None else float("nan"),
-                                      sub["A"].shape[0], sub["A"].shape[1], int(use_full)])
-                        print(f"[trunc] 窗口 {first}-{last}h 第 {attempt} 次接受："
-                              f"{sub['A'].shape[0]} 行×{sub['A'].shape[1]} 列，"
-                              f"{time.time() - t0:.1f}s，gap={gap}。")
+                    if not (self._feasible(A, rhs, sense, lb_w, ub_w, x_new)
+                            and self._integrality_ok(x_new, active)):
                         break
+                    if best is not None:  # 重试这一次：间隙更小才换
+                        if not (gap is not None and gap < best[1]):
+                            print(f"[trunc] 窗口 {first}-{last}h 重试后间隙 {gap} 没有更小，采用重试前的解。")
+                            break
+                        best = (x_new, gap, last_status)
+                        break
+                    best = (x_new, gap, last_status)
+                    # 间隙没到说明是预算先用完才停的：同一子模型预算 ×3 再解一次（L1976-1990）
+                    if attempt > 1 or gap is None or gap <= self.window_gap * (1 + 1e-6):
+                        break
+                    print(f"[trunc] 窗口 {first}-{last}h 间隙 {gap} 高于设定 {self.window_gap}，放大预算重试。")
+                    retried = True
+                if best is not None:
+                    x, gap, last_status = best
+                    accepted = True
+                    stats.append([first, last, repair_first,
+                                  int((is_int & ~fixed_mask & ~future_mask).sum()),
+                                  time.time() - t0, gap if gap is not None else float("nan"),
+                                  sub["A"].shape[0], sub["A"].shape[1], int(use_full)])
+                    print(f"[trunc] 窗口 {first}-{last}h 第 {attempt} 次接受："
+                          f"{sub['A'].shape[0]} 行×{sub['A'].shape[1]} 列，"
+                          f"{time.time() - t0:.1f}s，gap={gap}。")
+                    break
                 print(f"[trunc] 窗口 {first}-{last}h 第 {attempt} 次未获可接受解（{last_status}），继续恢复策略。")
             if accepted:
                 next_first = first + self.step_hours
@@ -351,7 +376,7 @@ class TruncWindowStrategy:
                 raise RuntimeError(f"窗口 {first}-{last}h 各档预算未获可接受解")
 
         # ── 阶段 3：固定全部整数后的全周期 LP（L1860-1868）──
-        self.stage_times["窗口循环"] = round(time.time() - t0, 1)
+        self.stage_times["窗口循环"] = round(time.time() - t_loop, 1)
         t0 = time.time()
         xr = np.round(x)
         model.set_bounds_bulk(int_vars, xr[is_int], xr[is_int])
@@ -406,6 +431,75 @@ class TruncWindowStrategy:
             else:
                 print(f"[trunc] 局部零失负荷修正未成功（{rst}），快速结果仍有失负荷，需扩大窗口或用模式 A 核查。")
 
+        # ── 阶段 4 续：备用缺口修正（优先级低于切负荷；对方 12 月版 L2119-2203）──
+        # 缺口小时前后 ±repair_radius 的 0/1 放开，切负荷上界锁成不高于当前值；先硬性清零、
+        # 再成本比价；每种模式解完固定 0/1 重解全周期 LP，目标比修正前低才采用。
+        empty = np.array([], dtype=int)
+        hot_c = cols_of("R_hot_shortage") if "R_hot_shortage" in model._vars else empty
+        cold_c = cols_of("R_cold_shortage") if "R_cold_shortage" in model._vars else empty
+        short_c = np.concatenate((hot_c, cold_c))
+        reserve_h = np.unique(hours[short_c][x_final[short_c] > 1e-4])
+        hours_before = [int(np.unique(hours[c][x_final[c] > 1e-4]).size) for c in (hot_c, cold_c)]
+        reserve_applied, restore = False, False
+        if reserve_h.size:
+            repair_h = np.zeros(T, dtype=bool)
+            near_h = np.zeros(T, dtype=bool)
+            for t in reserve_h:
+                repair_h[max(0, t - self.repair_radius):min(T, t + self.repair_radius + 1)] = True
+                near_h[max(0, t - self.repair_radius - self.back_hours):
+                       min(T, t + self.repair_radius + self.lookahead_hours + 1)] = True
+            shed_h = np.zeros(T, dtype=bool)
+            shed_h[np.unique(hours[shed_cols][x_final[shed_cols] > 1e-4])] = True
+            in_region = repair_h[hours[short_c]] & ~shed_h[hours[short_c]]  # 有切负荷的小时备用无法清零
+            force_c = short_c[in_region & (x_final[short_c] > 1e-4)]  # 确有缺口且可尝试清零的量
+            on_c = np.concatenate((cols_of("u_coal"), cols_of("u_gas")))
+            on_c = on_c[x_final[on_c] > 0.5]  # 清零步只允许增开：当前开机的煤电、气电保持开机
+            shed_cap = np.maximum(x_final[shed_cols], 0.0) + 1e-6  # 切负荷不得高于当前值
+            shed_vars = [column_vars[c] for c in shed_cols]
+            lb_r, ub_r, vt_r = lb.copy(), ub.copy(), vt.copy()
+            lb_r[is_int], ub_r[is_int] = np.round(x_final[is_int]), np.round(x_final[is_int])
+            vt_r[is_int] = "C"
+            free_int = is_int & (hours >= 0)
+            free_int[free_int] &= repair_h[hours[free_int]]
+            lb_r[free_int], ub_r[free_int], vt_r[free_int] = lb[free_int], ub[free_int], vt[free_int]
+            ub_r[shed_cols] = shed_cap
+            free = hours < 0
+            free[hours >= 0] = near_h[hours[hours >= 0]]
+            for mode, name in ((1, "硬性清零"), (2, "成本比价")):
+                if reserve_applied or (mode == 1 and not force_c.size):
+                    continue
+                lb_m, ub_m = lb_r.copy(), ub_r.copy()
+                if mode == 1:
+                    ub_m[force_c] = 0.0
+                    lb_m[on_c], ub_m[on_c] = 1.0, 1.0
+                sub = self._submodel(A, rhs, sense, obj, lb_m, ub_m, vt_r, x_final, free)
+                # 比价模式：备用罚金远小于局部成本的 1.5%，间隙须收紧
+                xs, _, rst = model.solver.solve_submatrix(
+                    sub, 2.0 * win_work, self.window_gap if mode == 1 else 1e-4, f"reserve#{mode}")
+                if xs is None or not np.isfinite(xs).all():
+                    print(f"[trunc] 备用修正（{name}）的局部模型无可行解（{rst}）。")
+                    continue
+                x_new = x_final.copy()
+                x_new[free] = xs
+                xn = np.round(x_new)
+                model.set_bounds_bulk(int_vars, xn[is_int], xn[is_int])
+                model.set_bounds_bulk(shed_vars, lb[shed_cols], shed_cap)
+                restore = True
+                st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
+                if st == "OPTIMAL" and model.get_objval() < final_obj - 1e-6 * abs(final_obj):
+                    print(f"[trunc] 备用修正（{name}）：目标 {final_obj:.8g} → {model.get_objval():.8g}。")
+                    x_final, final_obj = model.get_solution(), model.get_objval()
+                    reserve_applied, restore = True, False
+                else:
+                    print(f"[trunc] 备用修正（{name}）未带来目标下降（状态 {st}）。")
+            if restore:  # 最后一轮 LP 的解没采用：模型里的界恢复成保留的解、重解，保证导出的就是它
+                xr = np.round(x_final)
+                model.set_bounds_bulk(int_vars, xr[is_int], xr[is_int])
+                model.set_bounds_bulk(shed_vars, lb[shed_cols], shed_cap)
+                st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
+                if st != "OPTIMAL":
+                    raise RuntimeError(f"备用修正后恢复原解的全周期 LP 状态 {st}")
+
         # ── 阶段 5：终检（残差 + 对 LP 下界 gap，L1925-1928）──
         self.stage_times["阶段4_修复"] = round(time.time() - t0, 1)
         assert self._feasible(A, rhs, sense, lb, ub, x_final), "快速解未通过原模型约束检查"
@@ -413,6 +507,12 @@ class TruncWindowStrategy:
         self.final_cost = final_obj
         print(f"[trunc] 终检通过；gap_bound={gap_bound:.4%}（下界 {lower:.2f}）。")
 
+        hours_after = [int(np.unique(hours[c][x_final[c] > 1e-4]).size) for c in (hot_c, cold_c)]
+        if short_c.size:
+            print(f"[trunc] 备用缺口小时数（热/冷）：修正前 {hours_before[0]}/{hours_before[1]}，"
+                  f"修正后 {hours_after[0]}/{hours_after[1]}。")
         return {"x": x_final, "objval": final_obj, "lower_bound": lower,
                 "gap_bound": gap_bound, "window_stats": stats,
-                "repair_applied": repair_applied}
+                "repair_applied": repair_applied, "reserve_repair_applied": reserve_applied,
+                "reserve_short_hours_before": hours_before,
+                "reserve_short_hours_after": hours_after}

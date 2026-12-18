@@ -33,8 +33,8 @@ def build_gas(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     气电与煤电（coal.py）的差异口径：
     - 检修为外生输入 maintenance_t（Word (2)"已知输入参数，而非优化决策变量"，
       MATLAB m_gas 同为输入；煤电为内部开工决策优化）；
-    - heating_unit=1 的供热机组全年强制开机（Word (8)，非煤电的供暖期开机），
-      其全年禁检修/禁停机由输入侧保证（供热机组 maintenance_t 全 0）；
+    - heating_unit=1 的供热机组非检修时段强制开机、检修时段停机（Word (8)，非煤电的
+      供暖期开机）；检修期停机由约束(8)保证，不靠输入侧 maintenance_t 全 0；
     - 燃料成本线性：单位发电气耗 q × 气价（Word 成本(1)；Word/Excel/MATLAB 三方
       均无二次气耗曲线，无折线化对象）。
 
@@ -162,10 +162,10 @@ def build_gas(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             # 外生计划检修（区别于煤电：m 为已知输入，非决策变量）
             model.add_constr(u[uid, t] <= 1 - maintenance_t[t], name=f"gas_maint_{uid}_{t}") # Math: 约束(2)：计划检修状态输入约束\quad u_{i,t}\le1-m_{i,t}（m_{i,t}=1 检修必须停机；m_{i,t}=0 是否运行由优化决定）
 
-            # 供热机组全年强制开机（Word (8)-1；煤电为供暖期开机 coal_heat_run）。
-            # 全年禁检修/禁停机（Word (8)-2/-3）由输入侧保证：供热机组 maintenance_t 恒 0，u≥1 即排除停机
+            # 供热机组非检修时段强制开机、检修时段停机（Word (8)-1；煤电为供暖期开机 coal_heat_run）。
+            # 检修期停机由下式排除（对方主脚本 L1112）：不再要求供热机组 maintenance_t 全 0
             if heating_unit:
-                model.add_constr(u[uid, t] >= 1, name=f"gas_heat_run_{uid}_{t}") # Math: 约束(8)：供热气电机组全年强制开机\quad u_{i,t}\ge 1,\ \forall t（供热机组承担工业热负荷，不受供暖期/非供暖期划分影响；全年必开不等于全年满负荷，出力下限约束(3)仍在）
+                model.add_constr(u[uid, t] == 1 - maintenance_t[t], name=f"gas_heat_run_{uid}_{t}") # Math: 约束(8)：供热气电机组非检修时段强制开机、检修时段停机\quad u_{i,t}=1-m_{i,t},\ \forall t（对方主脚本 L1112 写成两条不等式，范围相同；供热机组承担工业热负荷，不受供暖期/非供暖期划分影响；必开不等于满负荷，出力下限约束(3)仍在）
 
             h = is_heating_t[t]
             P_min = p_nom * (h * st["p_min_ratio_heating"] + (1 - h) * st["p_min_ratio_nonheating"]) # Math: 最小出力计算：P^{min}_{i,t}=p_{nom}*(h_{t}⋅P^{min,rate,H}_i+(1-h_t)⋅P^{min,rate,N}_i)（h 表示供暖还是非供暖，H 表示供暖，N表示非供暖，rate表示最小出力率）

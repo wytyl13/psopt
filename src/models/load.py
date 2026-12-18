@@ -26,6 +26,8 @@
 细节参考：doc\负荷输入三方对照.md
 """
 
+import math
+
 from ..core.model import Model
 from ..core.expr import Expr, sum_exprs
 
@@ -98,7 +100,7 @@ def build_load_and_dr(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             # —— 3.2.1. 全周期可削减负荷功率相关的输入、约束和成本 ——
             cut_max_t = cts["cut_max_wan_kw_t"] # 可削减的最大功率
             P_cut = model.add_var("P_dr_cut", index_set=[(uid, t) for t in range(T)], lb=0.0, ub=float('inf'), vtype='C') # 实际削减功率
-            z_cut = model.add_var("z_dr_cut", index_set=[(uid, t) for t in range(T)], lb=0.0, ub=1.0, vtype='B') # 削减响应小时状态（1=该小时在响应），用于限制单次连续响应时长（MATLAB z_cut_enterprise）
+            z_cut = model.add_var("z_dr_cut", index_set=[(uid, t) for t in range(T)], lb=0.0, ub=1.0, vtype='B') # 削减响应小时状态（1=该小时在响应）（MATLAB z_cut_enterprise；2026-12-18 起不再用于限制单次连续响应时长）
 
             for t in range(T):
                 model.add_constr(
@@ -113,12 +115,16 @@ def build_load_and_dr(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
                 total_cut_t[t] = total_cut_t[t] + P_cut[uid, t]
 
-            # 单次连续响应时长滑窗（2026-11-11 同步方案 #1，MATLAB 滑动窗口式）：任意连续 L+1 小时至少 1 小时不响应
-            L = int(cst["max_response_duration_h"] // dt) # L=floor(最大响应时长/步长)
-            if T > L:
-                for t in range(T - L):
-                    sum_z = sum_exprs(z_cut[uid, tau] for tau in range(t, t + L + 1))
-                    model.add_constr(sum_z <= L, name=f"dr_cut_dur_{uid}_{t}") # Math: 最大响应时长约束（Word 2.6，MATLAB 滑动窗口式）：\quad \sum_{\tau=t}^{t+L} z^{cut}_{i,\tau} \le L（L=floor(MaxDuration_i/Δt)；不限邀约窗口内响应次数与累计时长，未受邀 z=0 故全时段滑窗与按邀约窗口划分等价）
+            # 单次连续响应时长不限制（2026-12-18 删最大响应时长滑窗约束 dr_cut_dur：企业申报邀约后须执行，
+            # 对方 2026-12-16 已删；不再读 max_response_duration_h，见 DECISIONS 同日条）
+
+            # 最小连续响应时长（对方 12 月包 L1466-1473）：t 时段启动（z_t − z_{t−1} = 1）则其后 Lmin−1 个时段保持响应，周期末尾按剩余时段截断
+            Lmin = math.ceil(cst["min_response_duration_h"] / dt - 1e-9) # Lmin=ceil(最小响应时长/步长)；Lmin≤1 时无约束
+            for k in range(1, min(Lmin, T)):
+                for t in range(T - k):
+                    z_prev = z_cut[uid, t - 1] if t > 0 else 0.0 # t=0 的上一时段按未响应（0）计
+                    model.add_constr(z_cut[uid, t + k] - z_cut[uid, t] + z_prev >= 0,
+                                     name=f"dr_cut_min_{uid}_{t}_{k}") # Math: 最小响应时长约束：\quad z^{cut}_{i,t+k} \ge z^{cut}_{i,t} - z^{cut}_{i,t-1}
 
 
             # —— 3.2.2. 单日可削减负荷功率相关的输入（日限额）、约束 ——

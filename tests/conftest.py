@@ -44,4 +44,7 @@ def mini_system_data():
     raw = _truncate(raw, T)
     raw["system"]["timeseries"]["is_heating_t"] = heating_annual
     raw["system"]["periods"] = N
+    for zone in raw["zones"]:  # 旧算例没有最小响应时长键（load.py 2026-12-17 起必读），按新算例的值补 1
+        for comp in zone.get("demand_response", {}).get("companies", []):
+            comp["static"].setdefault("min_response_duration_h", 1.0)
     return raw

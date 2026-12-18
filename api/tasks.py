@@ -11,7 +11,7 @@ import traceback
 import uuid
 from typing import Any, Dict, List, Optional
 
-from src.run import run_optimization
+from src.run import run_provinces
 
 logger = logging.getLogger(__name__)
 
@@ -26,11 +26,11 @@ class TaskManager:
         # 公开命名：检修规划同步接口（maint_router）与后台任务共用此锁串行
         self.solve_lock = threading.Lock()
 
-    def submit(self, data: Dict[str, Any], params: Dict[str, Any]) -> str:
+    def submit(self, path: str, params: Dict[str, Any]) -> str:
         """登记任务并起后台线程求解。
 
         Args:
-            data (dict): 后端全量数据。
+            path (str): 多省输入文件路径（数组 [{省}, …]）。
             params (dict): 求解参数（只含显式传入项）。
 
         Returns:
@@ -41,19 +41,19 @@ class TaskManager:
             self._tasks[task_id] = {"status": "PENDING", "progress": 0,
                                     "detailed_status": "排队中", "error_message": None,
                                     "result": None}
-        threading.Thread(target=self._run, args=(task_id, data, params),
+        threading.Thread(target=self._run, args=(task_id, path, params),
                          name=f"psopt-{task_id}", daemon=True).start()
         return task_id
 
-    def _run(self, task_id: str, data: Dict[str, Any], params: Dict[str, Any]) -> None:
-        """后台线程：拿全局锁 → 求解 → 回写状态；异常记日志，不外抛。"""
+    def _run(self, task_id: str, path: str, params: Dict[str, Any]) -> None:
+        """后台线程：拿全局锁 → 求解（结果写到输入文件旁）→ 回写状态，result 存结果文件路径；异常记日志，不外抛。"""
         task = self._tasks[task_id]
         try:
             os.makedirs("output", exist_ok=True)
             log_file = f"output/solve_{task_id}.log"
             with self.solve_lock:
                 task.update(status="RUNNING", progress=50, detailed_status="求解中")
-                result = run_optimization(data, log_file=log_file, **params)
+                result = run_provinces(path, log_file=log_file, **params)
             task.update(status="SUCCESS", progress=100, detailed_status="完成", result=result)
             logger.info("[psopt]-%s- 求解完成", task_id)
         except Exception as e:

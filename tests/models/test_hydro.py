@@ -52,14 +52,13 @@ def test_build_hydro_res(empty_model, mini_system_data, T, dt, regulation, perio
         assert solver_model.getConstrByName(f"hydro_res_balance_H1_{s}").RHS == pytest.approx(2.0 * hours)
 
     P = empty_model.get_var("P_hydro")
-    R = empty_model.get_var("R_hydro")
-    empty_model.set_objective(sum(P["H1", t] + R["H1", t] for t in range(T)), sense="maximize")
+    empty_model.set_objective(sum(P["H1", t] for t in range(T)), sense="maximize")
     assert empty_model.solve() == "OPTIMAL"
-    total_power = sum(empty_model.get_value(P["H1", t]) + empty_model.get_value(R["H1", t]) for t in range(T))
+    total_power = sum(empty_model.get_value(P["H1", t]) for t in range(T))
     assert total_power * dt == pytest.approx(2.0 * T * dt)
 
 
-@pytest.mark.parametrize(("can_reserve", "expected_reserve"), [(False, 0.0), (True, 2.0)])
+@pytest.mark.parametrize(("can_reserve", "expected_reserve"), [(False, 0.0), (True, 9.0)])
 def test_hydro_reserve_capacity(empty_model, mini_system_data, can_reserve, expected_reserve):
     """即使预想出力和周期电量充足，热备用仍受额定容量及能力标志限制。"""
     zone = mini_system_data["zones"][0]

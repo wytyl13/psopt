@@ -105,7 +105,8 @@ def build_full_model(horizon: int, log_file: str = None, console_log: bool = Tru
     Returns:
         tuple: (model, raw) —— Model 容器与截断后的全量数据字典。
     """
-    raw = DataLoader(r"examples/psopt_data_1030_已填充_标注版(1).json", is_local_dev=True).load()
+    raw = DataLoader(str(Path(__file__).resolve().parents[2] / "scps" / "examples"
+                         / "hainan_kushui_2030_prediction_shortage_noplan.jsonc"), is_local_dev=True).load()
     is_heating = raw["system"]["timeseries"]["is_heating_t"]  # 年度供暖日历，不随 horizon 截
     full = raw["system"]["periods"]
     if horizon < full:
@@ -269,6 +270,9 @@ def main():
         "final_cost": strategy.final_cost,
         "gap_bound": trunc_result["gap_bound"] if trunc_result else None,
         "repair_applied": trunc_result["repair_applied"] if trunc_result else None,
+        "reserve_repair_applied": trunc_result["reserve_repair_applied"] if trunc_result else None,
+        "reserve_short_hours_before": trunc_result["reserve_short_hours_before"] if trunc_result else None,
+        "reserve_short_hours_after": trunc_result["reserve_short_hours_after"] if trunc_result else None,
         "total_time": round(time.time() - t0, 1),
         "status": "SUCCESS",
         "log": os.path.basename(log_path), "csv": os.path.basename(sol_path),

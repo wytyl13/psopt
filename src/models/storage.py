@@ -37,10 +37,10 @@ def build_storage(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         uids = [u["uid"] for u in bat_units]
         intervals = [(uid, t) for uid in uids for t in range(T)]
 
-        # P_c、P_d、R_hot 分别为充电功率、放电功率和向上热备用，单位均为万千瓦。
+        # P_c、P_d 分别为充电功率、放电功率，单位均为万千瓦。
+        # 电化学储能不提供热备用（对方主脚本 L1205，PLAN P2.4；原建有 R_bat_hot 及功率、电量约束）。
         P_c = model.add_var("P_bat_c", index_set=intervals)
         P_d = model.add_var("P_bat_d", index_set=intervals)
-        R_hot = model.add_var("R_bat_hot", index_set=intervals)
 
         # u_c 为唯一的二元状态，1 允许充电，0 允许放电。功率为零时可以待机。
         u_c = model.add_var("u_bat_c", index_set=intervals, ub=1.0, vtype="B")
@@ -65,8 +65,6 @@ def build_storage(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             self_dis = st["self_discharge_per_h"]
             e_min = e_nom * st["soc_min"]
             e_max = e_nom * st["soc_max"]
-            can_provide_reserve = st.get("can_provide_hot_reserve", True)
-            reserve_duration = st["reserve_duration_h"] if can_provide_reserve else 0.0
 
             # MATLAB §4.5 仅计固定运维 C_fom = (c_P·P_rated + c_E·E_rated)·T·Δt/H_ref。
             # JSON 的两项运维单价分别由对应的单位投资乘年度运维费率得到，成本单位为万元。
@@ -99,17 +97,6 @@ def build_storage(model: Model, zone_data: dict, sys_data: dict) -> Expr:
                     name=f"bat_soc_bal_{uid}_{t}",
                 )
 
-                if can_provide_reserve:
-                    # 放电与热备用共用非充电状态下的功率余量，P_d + R_hot ≤ P_rated·(1-u_c)。
-                    model.add_constr(P_d[uid, t] + R_hot[uid, t] <= discharge_limit,
-                                     name=f"bat_hot_power_{uid}_{t}")
-                    # 时段末库存须支持持续 τ 小时的备用，R_hot·τ ≤ η_d·(E[t+1] - E_min)。
-                    model.add_constr(R_hot[uid, t] * reserve_duration <= eta_d * (E[uid, t + 1] - e_min),
-                                     name=f"bat_hot_energy_{uid}_{t}")
-                else:
-                    # 显式关闭设备备用时，保留供系统层汇总的 R_hot 变量并将其固定为零。
-                    model.add_constr(R_hot[uid, t] == 0, name=f"bat_hot_disabled_{uid}_{t}")
-
     # ==================== 2. MATLAB 抽水蓄能运行模型 ====================
     ps_units = zone_data.get("pumped_hydro", {}).get("units", [])
     if ps_units:
@@ -117,10 +104,10 @@ def build_storage(model: Model, zone_data: dict, sys_data: dict) -> Expr:
         zone_id = zone_data["zone_id"]
         intervals = [(uid, t) for uid in uids for t in range(T)]
 
-        # P_g ≥ 0 为发电功率，P_p ≥ 0 为抽水耗电功率，R_hot ≥ 0 为向上热备用，单位为万千瓦。
+        # P_g ≥ 0 为发电功率，P_p ≥ 0 为抽水耗电功率，单位为万千瓦。
+        # 抽水蓄能不提供热备用（对方主脚本 L1255，PLAN P2.4；原建有 R_ps_hot 及电量约束）。
         P_g = model.add_var("P_ps_g", index_set=intervals)
         P_p = model.add_var("P_ps_p", index_set=intervals)
-        R_hot = model.add_var("R_ps_hot", index_set=intervals)
         # u_g、u_p ∈ {0, 1} 分别表示发电、抽水状态，均为 0 时待机。
         u_g = model.add_var("u_ps_g", index_set=intervals, ub=1.0, vtype="B")
         u_p = model.add_var("u_ps_p", index_set=intervals, ub=1.0, vtype="B")
@@ -150,7 +137,6 @@ def build_storage(model: Model, zone_data: dict, sys_data: dict) -> Expr:
 
             pump_min = st["pump_p_min_wan_kw"]
             pump_max = st["pump_p_max_wan_kw"]
-            reserve_duration = st["reserve_duration_h"]
             eta_g = st["eta_gen"]
             eta_p = st["eta_pump"]
             e_min = e_nom * st["soc_min"]
@@ -184,11 +170,8 @@ def build_storage(model: Model, zone_data: dict, sys_data: dict) -> Expr:
                     model.add_constr(u_g[key] <= u_zone_g[zone_id, t], name=f"ps_zone_gen_{uid}_{t}")
                     model.add_constr(u_p[key] <= u_zone_p[zone_id, t], name=f"ps_zone_pump_{uid}_{t}")
 
-                # 发电和热备用共用发电工况容量，P_g + R_hot ≤ P_nom·u_g。待机、抽水或检修时备用为零。
-                model.add_constr(P_g[key] + R_hot[key] <= p_nom * u_g[key], name=f"ps_hot_power_{uid}_{t}")
-                # 时段末库存须支持所属省规定的备用时长 τ，R_hot·τ ≤ η_g·(E_t - E_min)。
-                model.add_constr(R_hot[key] * reserve_duration <= eta_g * (E[key] - e_min),
-                                 name=f"ps_hot_energy_{uid}_{t}")
+                # 发电功率上限 P_g ≤ P_nom·u_g（对方主脚本 L1258）。待机、抽水或检修时出力为零。
+                model.add_constr(P_g[key] <= p_nom * u_g[key], name=f"ps_gen_max_{uid}_{t}")
 
                 # 库存递推 E_t = E_prev + (η_p·P_p - P_g/η_g)·Δt，首时段的 E_prev 为期初库存。
                 previous = E[uid, t - 1] if t > 0 else initial
@@ -289,10 +272,10 @@ def build_storage(model: Model, zone_data: dict, sys_data: dict) -> Expr:
     if caes_units:
         uids = [u["uid"] for u in caes_units]
         intervals = [(uid, t) for uid in uids for t in range(T)]
-        # 分别对应 MATLAB 的压缩耗电、膨胀发电和向上热备用，单位均为万千瓦。
+        # 分别对应 MATLAB 的压缩耗电、膨胀发电，单位均为万千瓦。
+        # 压缩空气储能不提供热备用（对方压空备用变量已删，PLAN P2.4；原建有 R_caes_hot 及电量约束）。
         P_c = model.add_var("P_caes_c", index_set=intervals)
         P_d = model.add_var("P_caes_d", index_set=intervals)
-        R_hot = model.add_var("R_caes_hot", index_set=intervals)
         u_c = model.add_var("u_caes_c", index_set=intervals, ub=1.0, vtype="B")
         u_d = model.add_var("u_caes_d", index_set=intervals, ub=1.0, vtype="B")
         # E_initial 对应 MATLAB 库存首列，E[t] 对应时段 t 末的库存。
@@ -311,7 +294,6 @@ def build_storage(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             eta_c = st["eta_charge"]
             eta_d = st["eta_discharge"]
             retention = 1 - st["self_discharge_per_h"]
-            reserve_duration = st["reserve_duration_h"]
             e_min = e_nom * st["soc_min"]
             e_max = e_nom * st["soc_max"]
 
@@ -351,13 +333,8 @@ def build_storage(model: Model, zone_data: dict, sys_data: dict) -> Expr:
                 model.add_constr(E[key] >= e_min, name=f"caes_soc_min_{uid}_{t}")
                 model.add_constr(E[key] <= e_max, name=f"caes_soc_max_{uid}_{t}")
 
-                # 仅发电状态可提供热备用，实际发电与备用共享膨胀机额定功率。
-                model.add_constr(P_d[key] + R_hot[key] <= p_nom * u_d[key], name=f"caes_hot_power_{uid}_{t}")
-                # 以时段末可用库存校核备用时长，备用预留不重复扣减库存。
-                model.add_constr(
-                    reserve_duration * R_hot[key] <= eta_d * (E[key] - e_min),
-                    name=f"caes_hot_energy_{uid}_{t}",
-                )
+                # 膨胀发电功率上限 P_d ≤ P_nom·u_d（对方主脚本 L1246）。
+                model.add_constr(P_d[key] <= p_nom * u_d[key], name=f"caes_dis_max_{uid}_{t}")
                 if fuel_cost:
                     total_cost += fuel_cost * P_d[key] * dt
 

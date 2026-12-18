@@ -13,7 +13,6 @@ class SystemStatic(TypedDict):
     co2_emission_cap_t: Optional[float]             # 碳排放总量约束（吨）
     re_utilization_target: Optional[float]          # 新能源利用率目标（如 0.95）
     inter_export_penalty_wan_yuan_per_wan_kwh: Optional[float]  # 省间互济净送出惩罚单价（channels 非空时必填，2026-11-11 同步方案 #7a）
-    shed_peak_penalty_wan_yuan_per_wan_kw: Optional[float]  # 切负荷省级峰值惩罚单价（万元/万千瓦；MATLAB shedPeakCost÷1e4；缺省或0=关闭，2026-11-13）
     shed_ramp_cost_ratio: Optional[float]           # 切负荷相邻时段变化惩罚：占切负荷电量单价的倍数（MATLAB shedRampCostRatio；缺省或0=关闭，2026-11-13）
     shed_zone_cost_ratio: Optional[float]           # 切负荷省内分区分摊惩罚：占切负荷电量单价的倍数（MATLAB shedZoneCostRatio；缺省或0=关闭，2026-11-13）
     discount_rate: Optional[float]                  # 折现率（仅 LCOE 统计用，2026-11-12 输入对齐）

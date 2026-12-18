@@ -1494,7 +1494,6 @@ class ResultsPlotter:
                 st["vom_wan_yuan_per_wan_kwh"] * energy, 0.0)
 
         # 友好站：FOM=风/光 om×容量×T/8760+电池 capex×om_ratio（模块口径：末项不折算）；
-        # 变动=电池老化 degradation×Σ(充+放)×dt（re_integrated.py 成本段同式）；
         # 投资按风+光容量年化（MATLAB Inv_fr 口径，不含站内电池）
         for station in self._stations():
             uid = station["uid"]
@@ -1503,14 +1502,13 @@ class ResultsPlotter:
             e_cap, p_bat = bat["energy_wan_kwh"], bat["power_wan_kw"]
             capex = (p_bat * bat["capex_power_wan_yuan_per_wan_kw"]
                      + e_cap * bat["capex_energy_wan_yuan_per_wan_kwh"])
-            degrade = capex * bat["replacement_factor"] / (2 * e_cap * bat["cycle_life"])
             throughput = (self._row("P_fr_es_c", uid) + self._row("P_fr_es_d", uid)).sum() * dt
             add("新能源友好站", uid, w_cap + p_cap,
                 self._row("P_fr_out", uid).sum() * dt,
                 ann(wind, w_cap) + ann(pv, p_cap),
                 (wind["om_wan_yuan_per_wan_kw_year"] * w_cap
                  + pv["om_wan_yuan_per_wan_kw_year"] * p_cap + capex * bat["om_ratio_per_year"]) * T / 8760,
-                degrade * throughput, 0.0)
+                0.0, 0.0)
 
         # 抽水蓄能：仅固定运维
         for unit in self._units("pumped_hydro"):

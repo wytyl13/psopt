@@ -101,7 +101,7 @@ def build_hydro(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             # avg_t 对应逐时展开后的 P_i,t^hydro,avg。
             avg_t = ts["avg_output_wan_kw_t"]
             curtail_penalty = st.get("curtail_water_penalty_wan_yuan_per_wan_kwh", 0.0)
-            reserve_cap = p_nom if st["can_provide_hot_reserve"] else 0.0
+            can_hot = 1.0 if st["can_provide_hot_reserve"] else 0.0
 
             # Word 2.1.5「四、弃水量及弃水惩罚」：弃水对应电量
             # E_i,s^hydro,curt，且 E_i,s^hydro,curt >= 0。
@@ -116,28 +116,29 @@ def build_hydro(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             for t in range(T):
                 # Word 2.1.5「（1）出力上下限约束」。
                 # Word 公式①：P_i,t^hydro,for <= P_i,t^hydro。
-                # Word 公式②：P_i,t^hydro <= P_i,t^hydro,exp - R_i,t^hydro。
-                # 代码等价形式：P_i,t^hydro + R_i,t^hydro <= P_i,t^hydro,exp。
+                # Word 公式②原为 P_i,t^hydro <= P_i,t^hydro,exp - R_i,t^hydro；
+                # 对方主脚本 L1193 改为 P_i,t^hydro <= P_i,t^hydro,exp（PLAN P2.4）。
                 model.add_constr(P[uid, t] >= forced_t[t], name=f"hydro_res_pmin_{uid}_{t}")
-                model.add_constr(P[uid, t] + R[uid, t] <= expected_t[t], name=f"hydro_res_pmax_{uid}_{t}")
+                model.add_constr(P[uid, t] <= expected_t[t], name=f"hydro_res_pmax_{uid}_{t}")
 
-                # MATLAB 热备用上限：0 ≤ R_i,t ≤ CAP_i × CanHotReserve_i。
-                # 能力标志为 1 时按额定容量限额，为 0 时备用固定为零。
-                model.add_constr(R[uid, t] <= reserve_cap, name=f"hydro_res_rmax_{uid}_{t}")
+                # 热备用 = 预想出力 − 实际出力：R_i,t^hydro = CanHotReserve_i × (P_i,t^hydro,exp − P_i,t^hydro)。
+                # 原 Word/MATLAB 为 0 ≤ R ≤ CAP_i × CanHotReserve_i（对方主脚本 L1197，PLAN P2.4）。
+                model.add_constr(R[uid, t] == can_hot * (expected_t[t] - P[uid, t]), name=f"hydro_res_hot_{uid}_{t}")
 
             # Word 2.1.5「（2）周期可发电量约束」及
             # 「四、弃水量及弃水惩罚」。
             for s, times_in_period in enumerate(periods):
-                # Word 周期实际发电量与预留备用对应的可用发电能力：Σ_{t∈T_s}(P_i,t^hydro + R_i,t^hydro) * Δt。
-                period_gen = sum_exprs((P[uid, t] + R[uid, t]) * dt for t in times_in_period)
+                # Word 周期电量原含预留备用 Σ(P + R)·Δt；对方主脚本 L1199 只算实际出力，
+                # 备用不占周期电量（PLAN P2.4）。
+                period_gen = sum_exprs(P[uid, t] * dt for t in times_in_period)
 
                 # Word 可发电量定义：E_i,s^hydro = P_i,s^hydro,avg * H_s * Δt。
                 # 输入数据已展开为逐时平均出力，故使用等价离散形式：
                 # 代码等价形式：E_i,s^hydro = Σ_{t∈T_s} P_i,t^hydro,avg * Δt。
                 available_energy = sum(avg_t[t] * dt for t in times_in_period)
 
-                # Word「周期可发电量约束」：Σ_{t∈T_s}(P_i,t^hydro + R_i,t^hydro) * Δt <= E_i,s^hydro。
-                # Word「弃水对应电量定义」：E_i,s^hydro,curt = E_i,s^hydro - Σ_{t∈T_s}(P_i,t^hydro + R_i,t^hydro) * Δt。
+                # Word「周期可发电量约束」原为 Σ(P + R)·Δt <= E_i,s^hydro，现同上只算 P。
+                # Word「弃水对应电量定义」：E_i,s^hydro,curt = E_i,s^hydro - Σ_{t∈T_s} P_i,t^hydro * Δt。
                 # Word「弃水电量非负约束」：E_i,s^hydro,curt >= 0。
                 # 代码将以上公式合并为等价的水能平衡等式；弃水非负性
                 # 由 E_curt 的变量下界保证。

@@ -81,9 +81,9 @@ EXPECTED_CONSTRS = {
         "coal_init_pmin": 12, "coal_init_pmax": 12,
     },
     # 24h、1 分区、4 家全 cut：削减上限/响应状态邀约各 4×24、年限额 4（日限额段已注释 2026-11-10）、负荷等式+失负荷边界各 24；
-    # 滑窗 84=Σ(T−L_i)：A=24−4、B/C/D=24−3、24−2、24−3（L=floor(max_response_duration_h)，2026-11-11 同步方案 #1）
+    # 最大响应时长滑窗 dr_cut_dur 2026-12-18 已删（对方 12-16 删最长连续时长约束）
     "load": {
-        "dr_cut_max": 96, "dr_cut_z_avail": 96, "dr_cut_dur": 84,
+        "dr_cut_max": 96, "dr_cut_z_avail": 96,
         "dr_daily_max": 0, "dr_annual_max": 4,
         "load_balance": 24, "shed_bound": 24,
     },
@@ -119,7 +119,7 @@ EXPECTED_CONSTRS = {
     # 24h、4 台全库容式：96=4×24；balance 为调节期电量平衡每台 1 条（年度）
     "hydro": {
         "hydro_res_balance": 4,
-        "hydro_res_pmin": 96, "hydro_res_pmax": 96, "hydro_res_rmax": 96,
+        "hydro_res_pmin": 96, "hydro_res_pmax": 96, "hydro_res_hot": 96,
     },
     # 24h、风 2 场 + 光 1 场：P_act+P_curt=available 平衡式
     "renewable": {
@@ -149,23 +149,22 @@ EXPECTED_CONSTRS = {
     "battery": {
         "bat_ch_max": 24, "bat_dis_max": 24,
         "bat_soc_min": 25, "bat_soc_max": 25, "bat_soc_bal": 24, "bat_soc_final": 1,
-        "bat_hot_power": 24, "bat_hot_energy": 24,
     },
-    # 储能全家桶 1674 = 电池 171 + 压空 195 + 氢 267 + 抽蓄 897 + 方向一致 144；
+    # 储能全家桶 1530 = 电池 123 + 压空 171 + 氢 267 + 抽蓄 657 + 方向一致 312；
     # 抽蓄 2026-11-12 拆 3 台（琼中1/2/3）：单机族 ×3 台；
     # 2026-11-13 分区储能方向一致（storage_direction_consistency=true，开关建在
     # 六台储能同分区上）：原抽蓄 zone 方向族 168 行撤，换 sto_zone_mutex 24 +
     # 四类 *_zone_* 族 288（电池/氢/压空 24×2 各，抽蓄 72×2）；
-    # h2_bal 前缀含 bal_final 行（25=24 逐时 + 1 末时）；四设备均含初值边界与热备用电量校验
+    # h2_bal 前缀含 bal_final 行（25=24 逐时 + 1 末时）；四设备均含初值边界；
+    # 热备用约束只剩氢（电池、抽蓄、压空不提供热备用，PLAN P2.4）
     "storage": {
         "bat_ch_max": 24, "bat_dis_max": 24,
         "bat_soc_min": 25, "bat_soc_max": 25, "bat_soc_bal": 24, "bat_soc_final": 1,
-        "bat_hot_power": 24, "bat_hot_energy": 24,
         "bat_zone_ch": 24, "bat_zone_dis": 24,
         "caes_mutex": 24, "caes_ch_max": 24, "caes_dis_min": 24,
         "caes_soc_bal": 24, "caes_soc_min": 24, "caes_soc_max": 24, "caes_soc_final": 1,
         "caes_initial_min": 1, "caes_initial_max": 1,
-        "caes_hot_power": 24, "caes_hot_energy": 24,
+        "caes_dis_max": 24,
         "caes_zone_ch": 24, "caes_zone_dis": 24,
         "h2_el_available": 24, "h2_el_min": 24, "h2_el_max": 24,
         "h2_fc_min": 24, "h2_fc_max": 24, "h2_mutex": 24,
@@ -177,7 +176,7 @@ EXPECTED_CONSTRS = {
         "ps_pump_min": 72, "ps_pump_max": 72,
         "ps_soc_bal": 72, "ps_soc_min": 72, "ps_soc_max": 72, "ps_soc_final": 3,
         "ps_initial_min": 3, "ps_initial_max": 3,
-        "ps_hot_power": 72, "ps_hot_energy": 72,
+        "ps_gen_max": 72,
         "ps_sto_zone_gen": 72, "ps_sto_zone_pump": 72,
         "sto_zone_mutex": 24,
     },
@@ -235,25 +234,25 @@ EXPECTED_OBJECTIVE = {
                    "u_csp_ch", "u_csp_sp", "y_st_csp", "y_sd_csp"],
         "quad": [],
     },
-    # 一体化：弃电惩罚 + 电池充放电成本；出力/荷电状态零成本
+    # 一体化：弃电惩罚；出力/充放电/荷电状态零成本
     "re_integrated": {
-        "appear": ["P_fr_wind_curt", "P_fr_pv_curt", "P_fr_es_c", "P_fr_es_d"],
-        "forbid": ["P_fr_out", "P_fr_wind_out", "P_fr_grid_ch", "E_fr_es",
-                   "u_fr_es_c", "u_fr_es_d"],
+        "appear": ["P_fr_wind_curt", "P_fr_pv_curt"],
+        "forbid": ["P_fr_out", "P_fr_wind_out", "P_fr_grid_ch", "P_fr_es_c", "P_fr_es_d",
+                   "E_fr_es", "u_fr_es_c", "u_fr_es_d"],
         "quad": [],
     },
     # 电池（单独入口）/储能全家桶：目标仅固定运维常数项，全部运行变量零成本
     "battery": {
         "appear": [],
-        "forbid": ["P_bat_c", "P_bat_d", "E_bat", "u_bat_c", "R_bat_hot"],
+        "forbid": ["P_bat_c", "P_bat_d", "E_bat", "u_bat_c"],
         "quad": [],
     },
     "storage": {
         "appear": [],
-        "forbid": ["P_bat_c", "P_bat_d", "E_bat", "u_bat_c", "R_bat_hot",
-                   "P_ps_g", "P_ps_p", "E_ps", "u_ps_g", "u_ps_p", "R_ps_hot",
+        "forbid": ["P_bat_c", "P_bat_d", "E_bat", "u_bat_c",
+                   "P_ps_g", "P_ps_p", "E_ps", "u_ps_g", "u_ps_p",
                    "P_h2_el", "P_h2_fc", "H2_tank", "u_h2_el", "u_h2_fc", "R_h2_hot",
-                   "P_caes_c", "P_caes_d", "E_caes", "u_caes_c", "u_caes_d", "R_caes_hot"],
+                   "P_caes_c", "P_caes_d", "E_caes", "u_caes_c", "u_caes_d"],
         "quad": [],
     },
 }
@@ -422,7 +421,7 @@ def main(models: List[str]):
         zone = raw["zones"][0]
         if name == "battery":
             # 单独核对电化学储能，避免其他储能设备的变量和成本混入 LP。
-            zone = {"battery": zone.get("battery", {})}
+            zone = {"battery": zone.get("battery", {}), "zone_id": zone["zone_id"]}
         expr = BUILDS[name](model, zone, raw)
         model.set_objective(expr)
         m = model.solver.model # solver子类自定义的model

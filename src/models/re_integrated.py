@@ -67,7 +67,6 @@ def build_re_integrated(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             + e_bat * bat["capex_energy_wan_yuan_per_wan_kwh"]
         )
         cost_items.append(capex * bat["om_ratio_per_year"] * T / 8760) # Math: 电池年运维按周期折算（MATLAB trunc L1561-1563 C_fr_FOM 四项同乘 fixedCostScale；2026-11-12 补，#6 落地时此行漏折算）
-        degradation_cost = capex * bat["replacement_factor"] / (2 * e_bat * bat["cycle_life"])
 
         for t in range(T):
             # 风电可用功率 = 风电直送 + 风电充电 + 弃风。
@@ -118,7 +117,6 @@ def build_re_integrated(model: Model, zone_data: dict, sys_data: dict) -> Expr:
             cost_items.append((
                 P_wind_curt[uid, t] * wind["curtail_penalty_wan_yuan_per_wan_kwh"]
                 + P_pv_curt[uid, t] * pv["curtail_penalty_wan_yuan_per_wan_kwh"]
-                + (P_es_c[uid, t] + P_es_d[uid, t]) * degradation_cost
             ) * dt)
 
         # 全周期首末库存守恒，E_T = E_0。

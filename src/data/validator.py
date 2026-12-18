@@ -428,15 +428,15 @@ class DataValidator:
             battery = station.get("battery", {})
             required = [
                 "power_wan_kw", "energy_wan_kwh", "eta_charge", "eta_discharge",
-                "self_discharge_per_h", "soc_min", "soc_max", "cycle_life",
+                "self_discharge_per_h", "soc_min", "soc_max",
                 "capex_power_wan_yuan_per_wan_kw", "capex_energy_wan_yuan_per_wan_kwh",
-                "om_ratio_per_year", "replacement_factor",
+                "om_ratio_per_year",
             ]
             for name in required:
                 self._check_not_none(battery.get(name), f"[{zone_id}] 一体化 {uid} 电池参数 {name}")
 
-            if battery["power_wan_kw"] <= 0 or battery["energy_wan_kwh"] <= 0 or battery["cycle_life"] <= 0:
-                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 电池功率、容量和循环寿命须大于 0。")
+            if battery["power_wan_kw"] <= 0 or battery["energy_wan_kwh"] <= 0:
+                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 电池功率和容量须大于 0。")
             if not 0 < battery["eta_charge"] <= 1 or not 0 < battery["eta_discharge"] <= 1:
                 raise DataValidationError(f"[{zone_id}] 一体化 {uid} 电池充放电效率须在 (0, 1] 内。")
             if not 0 <= battery["self_discharge_per_h"] < 1:
@@ -445,8 +445,8 @@ class DataValidator:
                 raise DataValidationError(f"[{zone_id}] 一体化 {uid} 电池 SOC 上下限非法。")
             if battery["capex_power_wan_yuan_per_wan_kw"] < 0 or battery["capex_energy_wan_yuan_per_wan_kwh"] < 0:
                 raise DataValidationError(f"[{zone_id}] 一体化 {uid} 电池投资成本不能为负。")
-            if not 0 < battery["om_ratio_per_year"] < 1 or not 0 < battery["replacement_factor"] < 1:
-                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 电池运维比例和替换系数须在 (0, 1) 内。")
+            if not 0 < battery["om_ratio_per_year"] < 1:
+                raise DataValidationError(f"[{zone_id}] 一体化 {uid} 电池运维比例须在 (0, 1) 内。")
 
 
     def _check_hydrogen(self, zone: dict, zone_id: str, seen_uids: set[str]) -> None:
@@ -648,9 +648,6 @@ class DataValidator:
                 self._check_curve(cut_max, "nn", f"[{zone_id}] 需求响应 {comp_uid} 逐时削减上限")
                 if cut_max and max(cut_max) > potential + 1e-9:
                     raise DataValidationError(f"数值非法: [{zone_id}] 需求响应 {comp_uid} 逐时削减上限超过潜力（{max(cut_max)} > {potential}）。")
-                self._check_number(comp.get("static", {}).get("max_response_duration_h"), f"[{zone_id}] 需求响应 {comp_uid} 最大响应时长", lo=0.0, integer=False)
-                if (comp.get("static", {}).get("max_response_duration_h") or 0) <= 0:
-                    raise DataValidationError(f"数值非法: [{zone_id}] 需求响应 {comp_uid} 最大响应时长须大于 0。")
 
 
     def _check_matlab_reserve(self, system: dict, zones: list[dict]) -> None:

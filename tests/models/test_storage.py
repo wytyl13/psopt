@@ -39,12 +39,11 @@ def test_build_battery(empty_model, battery_data):
     E = empty_model.get_var("E_bat")
     P_c = empty_model.get_var("P_bat_c")
     P_d = empty_model.get_var("P_bat_d")
-    R_hot = empty_model.get_var("R_bat_hot")
     assert set(E) == {("B1", k) for k in range(4)}
     assert empty_model.get_binary_var_names() == ["u_bat_c"]
     assert len(empty_model.get_var("u_bat_c")) == 3
-    assert empty_model.num_vars == 16
-    assert empty_model.num_constrs == 24
+    assert empty_model.num_vars == 13
+    assert empty_model.num_constrs == 18
 
     # 固定期初库存和前两个时段的功率，末时段放电由 E[3] = E[0] 确定。
     empty_model.fix(E["B1", 0], 4.0)
@@ -60,12 +59,6 @@ def test_build_battery(empty_model, battery_data):
     assert solver_model.ObjVal == pytest.approx(5.0)
     assert all(var.Obj == 0.0 for var in solver_model.getVars())
 
-    # 充电时禁止备用，待机时备用按时段末库存和 2 小时持续时间校核。
-    empty_model.set_objective(R_hot["B1", 0] + R_hot["B1", 1], sense="maximize")
-    assert empty_model.solve() == "OPTIMAL"
-    assert empty_model.get_value(R_hot["B1", 0]) == pytest.approx(0.0)
-    assert empty_model.get_value(R_hot["B1", 1]) == pytest.approx(0.9 * (5.13 - 1.0) / 2.0)
-
 
 def test_battery_reserve_duration_required_when_enabled(empty_model, battery_data):
     """默认启用备用，显式禁用时可省略时长。"""
@@ -78,8 +71,3 @@ def test_battery_reserve_duration_required_when_enabled(empty_model, battery_dat
 
     static["can_provide_hot_reserve"] = False
     validator.validate()
-    build_storage(empty_model, zone, battery_data)
-    reserve = empty_model.get_var("R_bat_hot")["B1", 0]
-    empty_model.set_objective(reserve, sense="maximize")
-    assert empty_model.solve() == "OPTIMAL"
-    assert empty_model.get_value(reserve) == pytest.approx(0.0)

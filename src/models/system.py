@@ -83,28 +83,28 @@ def build_system_constraints(model: Model, sys_data: dict, all_zones_data: dict)
 
     # ─────────────────────────────────────────────────────────────────────────────
     # 3. 旋转备用容量约束（省级；对方 2026-11 版 + D1-B 改造：周峰值自算、
-    #    氢/压空入热备用源、短缺变量软化计费；enforce_system_reserve=true 时为硬约束）
+    #    短缺变量软化计费；enforce_system_reserve=true 时为硬约束。热备用源只汇总煤电、
+    #    气电、库容式水电、氢储能，对方主脚本 L1532–1533 口径，PLAN P2.1；原含抽蓄、电池、压空）
     # ─────────────────────────────────────────────────────────────────────────────
     reserve_cost = _build_reserve(model, sys_data["system"], all_zones_data.get("zones", []))
 
     # ─────────────────────────────────────────────────────────────────────────────
-    # 4. 切负荷惩罚的省级项（2026-11-13 与 MATLAB 同步）：省级峰值、相邻时段变化、省内分区分摊
-    #    （切负荷电量惩罚在 load.py 按分区计费）
+    # 4. 切负荷惩罚的省级项（2026-11-13 与 MATLAB 同步）：相邻时段变化、省内分区分摊
+    #    （切负荷电量惩罚在 load.py 按分区计费；峰值一项 2026-12-17 按 PLAN P3.5 删除）
     # ─────────────────────────────────────────────────────────────────────────────
     shed_cost = _build_shed_penalty(model, sys_data["system"], all_zones_data.get("zones", []))
     return reserve_cost + shed_cost
 
 
 def _build_shed_penalty(model: Model, system: dict, zones: list[dict]) -> Expr:
-    """按 MATLAB 切负荷惩罚构建省级峰值、相邻时段变化和省内分区分摊三项，返回成本（万元）。
+    """按 MATLAB 切负荷惩罚构建相邻时段变化和省内分区分摊两项，返回成本（万元）。
 
     记 S[p,t]=Σ_{z∈p}P_shed[z,t] 为省 p 的小时切负荷总量，c_p 为该省切负荷电量单价：
-    - 峰值：S[p,t] ≤ P_peak[p]，成本 c_peak·ΣP_peak[p]（每省整个周期只计一次，不乘 Δt）；
     - 相邻时段变化：D[p,t] ≥ |S[p,t]-S[p,t-1]|（t≥2，第 1 时段不计），成本 ratio_D·c_p·ΣD；
     - 省内分区分摊：E[z,t] ≥ |P_shed[z,t]-W[z,t]·S[p,t]|，W=分区原始负荷/本省原始负荷，
       成本 ratio_Z·c_p·ΣE。偏差之和为零，只改变分区间分配，不改变省总量。
-    三项单价输入见 system.static：shed_peak_penalty_wan_yuan_per_wan_kw、shed_ramp_cost_ratio、
-    shed_zone_cost_ratio；缺省或为 0 表示该项关闭（旧输入不受影响）。绝对值线性化，不增加二进制变量。
+    两项比例输入见 system.static：shed_ramp_cost_ratio、shed_zone_cost_ratio；
+    缺省或为 0 表示该项关闭（旧输入不受影响）。绝对值线性化，不增加二进制变量。
 
     Args:
         model (Model): 代数建模容器（须已构建各分区 P_shed）。
@@ -112,16 +112,15 @@ def _build_shed_penalty(model: Model, system: dict, zones: list[dict]) -> Expr:
         zones (list[dict]): 分区列表。
 
     Returns:
-        Expr: 三项成本之和（万元）。
+        Expr: 两项成本之和（万元）。
     """
     static = system["static"]
-    peak_price = static.get("shed_peak_penalty_wan_yuan_per_wan_kw") or 0.0
     ramp_ratio = static.get("shed_ramp_cost_ratio") or 0.0
     zone_ratio = static.get("shed_zone_cost_ratio") or 0.0
     cost = Expr(0.0)
-    if peak_price <= 0 and ramp_ratio <= 0 and zone_ratio <= 0:
+    if ramp_ratio <= 0 and zone_ratio <= 0:
         return cost
-    assert peak_price >= 0 and ramp_ratio >= 0 and zone_ratio >= 0, "切负荷省级惩罚参数不能为负。"
+    assert ramp_ratio >= 0 and zone_ratio >= 0, "切负荷省级惩罚参数不能为负。"
 
     T = system["periods"]
     P_shed = model.get_var("P_shed")
@@ -137,12 +136,6 @@ def _build_shed_penalty(model: Model, system: dict, zones: list[dict]) -> Expr:
         zone_ids = [z["zone_id"] for z in area_zones]
         loads = {z["zone_id"]: z["load"]["timeseries"]["p_load_wan_kw_t"] for z in area_zones}
         shed_total = {t: sum(P_shed[zid, t] for zid in zone_ids) for t in range(T)}   # S[p,t]
-
-        if peak_price > 0:
-            P_peak = model.add_var("P_shed_peak", index_set=[(province_id,)], lb=0.0)
-            for t in range(T):
-                model.add_constr(shed_total[t] <= P_peak[(province_id,)], name=f"shed_peak_{province_id}_{t}")
-            cost += peak_price * P_peak[(province_id,)]
 
         if ramp_ratio > 0 and T > 1:
             D = model.add_var("D_shed_ramp", index_set=[(province_id, t) for t in range(1, T)], lb=0.0)
@@ -165,14 +158,13 @@ def _build_shed_penalty(model: Model, system: dict, zones: list[dict]) -> Expr:
 
 
 # 对应 MATLAB §3.18，汇总同一省份各分区的设备热备用。
+# 只含煤电、气电、库容式水电、氢储能（PLAN P2.1）：对方 12-11 起抽蓄、电池、压空不提供热备用，
+# 原 ("pumped_hydro", "R_ps_hot")、("battery", "R_bat_hot")、("caes", "R_caes_hot") 三项删除。
 HOT_RESERVE_SOURCES = (
     ("coal", "R_hot_coal"),
     ("gas", "R_hot_gas"),
     ("hydro", "R_hydro"),
-    ("pumped_hydro", "R_ps_hot"),
-    ("battery", "R_bat_hot"),
     ("hydrogen", "R_h2_hot"),
-    ("caes", "R_caes_hot"),
 )
 # MATLAB R_cold_province 只汇总煤电和气电冷备用。
 COLD_RESERVE_SOURCES = (("coal", "R_cold_coal"), ("gas", "R_cold_gas"))

@@ -350,7 +350,7 @@ class GurobiAdapter(BaseSolver):
 
 
     def solve_submatrix(self, sub: Dict[str, Any], budget: float, gap: float, tag: str,
-                        bin_path: Optional[str] = None):
+                        bin_path: Optional[str] = None, options: Optional[Dict[str, Any]] = None):
         """建 gurobipy 子模型并求解（参数照 MATLAB quickParams L1691-1693）。
 
         Args:
@@ -359,6 +359,8 @@ class GurobiAdapter(BaseSolver):
             gap (float): 窗口子模型允许的 MIPGap。
             tag (str): 模型名（日志定位用）。
             bin_path (Optional[str]): 子模型 COPT bin 的保存路径；仅 COPT 后端实现，本后端忽略。
+            options (Optional[Dict[str, Any]]): 追加设置的 Gurobi 参数（在下面固定参数之后设）；
+                阶段 1 松弛 LP 用它指定 Method=2、Crossover=0。
 
         Returns:
             tuple: (自由列取值 ndarray 或 None, mipgap 或 None, 状态字符串)。
@@ -373,6 +375,8 @@ class GurobiAdapter(BaseSolver):
         m.setParam("MIPFocus", 1)
         m.setParam("Heuristics", 0.2)
         m.setParam("DualReductions", 0)
+        for k, v in (options or {}).items():
+            m.setParam(k, v)
         y = m.addMVar(int(sub["lb"].size), lb=sub["lb"], ub=sub["ub"])
         int_cols = np.isin(sub["vt"], ["B", "I"])
         if int_cols.any():
@@ -383,6 +387,7 @@ class GurobiAdapter(BaseSolver):
         m.optimize()
         print(f"[trunc-gurobi] {tag}: 停止原因={'预算用完' if m.Status == GRB.WORK_LIMIT else 'gap到' if m.Status == GRB.OPTIMAL else m.Status}，"
               f"工作量 {m.Work:.1f}/{float(budget):.1f}，{m.Runtime:.1f}s", flush=True)
+        self.last_sub_work = float(m.Work)  # 子模型工作量（work 单位）；主模型的在 get_work()
         status = {GRB.OPTIMAL: "OPTIMAL", GRB.INFEASIBLE: "INFEASIBLE",
                   GRB.INF_OR_UNBD: "INF_OR_UNBD", GRB.TIME_LIMIT: "TIME_LIMIT"}.get(m.Status, "UNKNOWN")
         if m.SolCount == 0:

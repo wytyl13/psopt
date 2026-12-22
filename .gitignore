@@ -4,9 +4,12 @@
 *.txt
 *.json
 *.csv
+*.exe
+
 !examples/求解模式窗口示意.png
 !requirement.txt
 !examples/psopt_data_1030_已填充_标注版(1).json
+!examples/hainan_kushui_2030_prediction_shortage_noplan.jsonc
 
 CLAUDE.md
 DECISIONS.md

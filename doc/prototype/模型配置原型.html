@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>模型配置原型：变量 → 约束 → 目标 → 结果展示</title>
+<style>
+  body { margin: 0; font: 13px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; color: #191919; background: #f9f9f9; }
+  header { padding: 12px 20px; background: #fff; border-bottom: 1px solid #e7e7e7; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  .note { color: #666; margin: 4px 0 0; }
+  .layout { display: grid; grid-template-columns: 640px 1fr; gap: 12px; padding: 12px 20px; align-items: start; }
+  .panel { background: #fff; border: 1px solid #e7e7e7; border-radius: 6px; padding: 10px 12px; margin-bottom: 12px; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { border-bottom: 1px solid #e7e7e7; padding: 3px 4px; text-align: left; }
+  th { color: #666; font-weight: 600; }
+  input, select { font: inherit; padding: 2px 4px; border: 1px solid #c2c2c2; border-radius: 3px; width: 100%; box-sizing: border-box; }
+  .mono, code { font-family: Consolas, "Courier New", monospace; }
+  button { font: inherit; padding: 3px 10px; cursor: pointer; white-space: nowrap; }
+  .bar { display: flex; gap: 12px; align-items: flex-start; }
+  .primary { background: #257de0; color: #fff; border: 1px solid #257de0; border-radius: 4px; padding: 5px 18px; }
+
+  .msg { color: #666; }
+  .msg.bad { color: #dc3c3d; }
+  .tiles { display: flex; gap: 18px; margin-top: 10px; flex-wrap: wrap; }
+  .tile .k { color: #666; }
+  .tile .v { font-size: 17px; }
+  details { margin-top: 8px; }
+  summary { color: #666; cursor: pointer; }
+  .ins { color: #1757ac; cursor: pointer; }
+  .ins:hover { text-decoration: underline; }
+  .tag { color: #666; font-size: 12px; }
+  tr.new input { background: #f9f9f9; }
+  .ok { color: #006c10; }
+  .bad-text { color: #dc3c3d; }
+  #legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 6px; }
+  #legend label { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  #legend i { width: 14px; height: 3px; display: inline-block; }
+  #chartwrap { position: relative; }
+  #chart { width: 100%; display: block; }
+  .tick { fill: #666; font-size: 11px; }
+  #tip { position: absolute; background: #fff; border: 1px solid #c2c2c2; border-radius: 4px; padding: 4px 8px; pointer-events: none; white-space: nowrap; }
+  #tablewrap { overflow-x: auto; max-height: 420px; overflow-y: auto; }
+  #tbl th { position: sticky; top: 0; background: #fff; white-space: nowrap; }
+  #tbl td, #tbl th { text-align: right; font-family: Consolas, "Courier New", monospace; }
+  #tbl th:first-child, #tbl td:first-child { text-align: left; }
+  #tbl .cus { background: #eef5fd; }
+  .vars th:nth-child(1) { width: 110px; } .vars th:nth-child(2) { width: 110px; } .vars th:nth-child(3) { width: 64px; } .vars th:nth-child(6) { width: 40px; }
+  .cons th:nth-child(1) { width: 100px; } .cons th:nth-child(2) { width: 100px; } .cons th:nth-child(3) { width: 48px; } .cons th:nth-child(5) { width: 88px; } .cons th:nth-child(6) { width: 40px; }
+  .terms th:nth-child(1) { width: 70px; } .terms th:nth-child(3) { width: 110px; } .terms th:nth-child(4) { width: 40px; }
+  .cols th:nth-child(1) { width: 130px; } .cols th:nth-child(3) { width: 50px; } .cols th:nth-child(4) { width: 90px; } .cols th:nth-child(5) { width: 40px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>模型配置原型</h1>
+  <p>流程：① 建变量 → ② 建约束 → ③ 配目标函数 → ④ 配结果展示列，点「求解」后右侧出曲线和表。</p>
+  <p class="note">演示用的假求解：默认变量取一次真实的 24 小时解（海南新算例，万kW），用户变量按约束逐小时直接算出，默认变量不随新约束重排。
+  写法是草案：<code>X[t]</code> 第 t 小时，<code>X[t-1]</code> 前一小时（第 0 小时按第 0 小时的值算，原型没有期初值），<code>P_coal[*, t]</code> 对全部机组求和；约束和目标里只能写线性算式，结果列里可以用 <code>max</code>、<code>min</code>、<code>abs</code>。</p>
+</header>
+<main class="layout">
+  <div>
+    <section class="panel"><h2>① 变量</h2><div id="vars"></div></section>
+    <section class="panel"><h2>② 约束</h2><div id="cons"></div></section>
+    <section class="panel"><h2>③ 目标函数</h2><div id="obj"></div></section>
+    <section class="panel"><h2>④ 结果展示列</h2><div id="cols"></div></section>
+  </div>
+  <div>
+    <section class="panel">
+      <div class="bar"><button id="run" class="primary">求解</button><span id="msg" class="msg">还没求解</span></div>
+      <div id="tiles" class="tiles"></div>
+    </section>
+    <section class="panel"><h2>结果曲线（勾选要画的列，最多 8 条）</h2><div id="legend"></div><div id="chartwrap"><svg id="chart" viewBox="0 0 760 300"></svg><div id="tip" hidden></div></div></section>
+    <section class="panel"><h2>结果表（平衡表）</h2><div id="tablewrap"><table id="tbl"></table></div></section>
+  </div>
+</main>
+
+<script>
+"use strict";
+// ---------- 纯计算部分：算式解析、演示求解（不碰页面，可在 node 里单独跑） ----------
+class ExprError extends Error {}
+
+const T = 24;                                   // 演示的小时数
+const BASE = { cost: 5049.145540, vars: 10289, cons: 15405 };   // 默认模型：新算例 24h 的总成本（万元）、变量数、约束行数
+const PAL = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
+const DATA = {"P_coal":[177.404,153.395,130.05,130.05,130.05,130.05,144.904,177.404,177.404,175.804,114.3,114.3,114.3,114.3,114.3,114.3,140.228,311.454,314.28,314.28,314.28,314.28,314.28,312.531],"P_gas":[13.2,13.2,13.2,13.2,13.2,13.2,13.2,13.2,13.2,13.2,13.2,13.2,13.2,13.2,13.2,13.2,13.2,67.8,214.074,415.312,264.536,225.88,194.1,194.1],"P_bio":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,35.72,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,73.239,73.72,73.72,73.72,73.72,73.72,0.0],"P_nuc":[382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5,382.5],"P_hydro":[21.2,10.1,10.1,10.1,10.1,10.1,10.1,21.2,21.2,21.2,10.1,10.1,10.1,10.1,10.1,10.1,10.4,21.2,29.4,25.3,48.5,44.0,21.2,21.2],"P_wind_act":[312.449,310.135,300.884,295.393,288.396,255.97,269.488,251.671,246.967,240.469,241.47,230.234,107.785,55.253,75.268,222.659,263.793,251.781,239.962,230.011,227.515,226.324,226.04,227.391],"P_pv_act":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,45.474,221.54,404.602,518.87,574.838,560.846,507.21,375.452,270.512,97.944,4.664,0.0,0.0,0.0,0.0,0.0],"P_csp":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,5.249,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,7.608,9.608,10.0,10.0,10.0,0.0,0.0],"P_fr_out":[12.982,7.612,0.0,0.0,0.0,0.0,6.884,19.641,20.481,23.085,15.793,0.0,0.0,0.0,1.882,0.0,12.455,9.516,17.525,17.473,17.272,11.017,5.714,0.0],"P_bat_c":[0.0,0.001,2.857,18.0,18.0,18.0,0.012,0.0,0.0,0.0,0.001,18.0,18.0,18.0,2.866,0.012,0.012,0.0,0.0,0.0,0.0,0.0,0.0,18.0],"P_bat_d":[16.241,0.0,0.0,0.0,0.0,0.0,0.0,18.0,18.0,15.278,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,18.0,18.0,15.266,0.0,0.0,0.0],"P_ps_p":[0.0,0.0,20.0,43.096,60.0,20.0,0.0,0.0,0.0,0.0,12.365,60.0,60.0,60.0,60.0,60.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,10.0],"P_ps_g":[7.069,0.0,0.0,0.0,0.0,0.0,0.0,26.177,60.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,10.226,60.0,60.0,60.0,60.0,25.174,0.0],"P_caes_c":[0.0,0.0,3.417,9.563,2.31,9.884,0.0,0.0,0.0,0.0,10.0,10.0,10.0,10.0,10.0,10.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"P_caes_d":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,9.06,10.0,10.0,10.0,10.0,0.0,0.0],"P_h2_el":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,5.0,5.0,5.0,5.0,5.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"P_h2_fc":[0.4,0.0,0.0,0.0,0.0,0.0,0.0,0.4,0.4,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.4,2.0,2.0,2.0,1.365,0.0,0.0],"P_shed":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"P_dr_cut":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"P_wind_curt":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,20.062,167.656,230.126,213.259,55.374,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"P_pv_curt":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"actual_load":[943.444,876.942,810.46,760.583,743.936,743.936,827.065,910.193,1026.594,1093.076,1159.6,1176.204,1109.723,1043.199,1026.594,1043.199,1093.076,1242.728,1375.734,1558.595,1425.59,1359.087,1242.728,1109.723],"R_hot_coal":[102.926,103.847,107.12,107.12,107.12,107.12,94.138,102.926,102.926,104.526,107.12,107.12,107.12,107.12,107.12,107.12,96.168,2.826,0.0,0.0,0.0,0.0,0.0,0.0],"R_hot_gas":[24.2,24.2,24.2,24.2,24.2,24.2,24.2,24.2,24.2,24.2,24.2,24.2,24.2,24.2,24.2,24.2,24.2,124.3,154.176,132.826,156.989,151.526,150.7,150.7],"R_hydro":[34.5,45.6,45.6,45.6,45.6,45.6,45.6,34.5,34.5,34.5,45.6,45.6,45.6,45.6,45.6,45.6,45.3,34.5,26.3,30.4,7.2,11.7,34.5,34.5],"R_h2_hot":[1.6,0.0,0.0,0.0,0.0,0.0,0.0,1.6,1.6,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,1.6,0.0,0.0,0.0,0.0,0.0,0.0],"R_hot_shortage":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"u_coal":[11.0,11.0,11.0,11.0,11.0,11.0,11.0,11.0,11.0,11.0,10.0,10.0,10.0,10.0,10.0,10.0,10.0,12.0,12.0,12.0,12.0,12.0,12.0,12.0],"u_gas":[1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,3.0,8.0,11.0,11.0,11.0,11.0,11.0]};
+const NAMES = {
+  P_coal: "煤电出力", P_gas: "气电出力", P_bio: "生物质出力", P_nuc: "核电出力", P_hydro: "水电出力",
+  P_wind_act: "风电实际出力", P_pv_act: "光伏实际出力", P_csp: "光热出力", P_fr_out: "新能源友好电站出力",
+  P_bat_c: "电化学充电", P_bat_d: "电化学放电", P_ps_p: "抽水蓄能抽水", P_ps_g: "抽水蓄能发电",
+  P_caes_c: "压缩空气充电", P_caes_d: "压缩空气放电", P_h2_el: "氢储能电解", P_h2_fc: "氢储能燃料电池",
+  P_shed: "切负荷", P_dr_cut: "需求响应削减", P_wind_curt: "弃风", P_pv_curt: "弃光", actual_load: "负荷",
+  R_hot_coal: "煤电热备用", R_hot_gas: "气电热备用", R_hydro: "水电热备用", R_h2_hot: "氢储能热备用",
+  R_hot_shortage: "热备用缺口", u_coal: "煤电开机台数", u_gas: "气电开机台数",
+};
+const DEF_CONS = [
+  ["coal_pmin", "煤电最小出力", "P_coal[i, t] >= P_min[i] * u_coal[i, t]"],
+  ["coal_pmax", "煤电出力上限", "P_coal[i, t] + R_hot_coal[i, t] <= P_max[i] * u_coal[i, t]"],
+  ["coal_ramp_up", "煤电向上爬坡", "P_coal[i, t] - P_coal[i, t-1] <= R_up[i] * u_coal[i, t-1] + P_max[i] * (1 - u_coal[i, t-1])"],
+  ["coal_min_up", "煤电最小连续开机", "sum(u_coal[i, t .. t+T_up-1]) >= T_up * y_st_coal[i, t]"],
+  ["power_balance", "功率平衡", "发电合计 + 送电 + P_shed == actual_load"],
+  ["sys_res_hot", "热备用", "热备用合计 + R_hot_shortage >= 热备用需求"],
+];
+
+// 打开页面时预置的两个例子（可以删掉自己建）
+const state = {
+  vars: [
+    { name: "P_thermal", label: "火电总出力", unit: "万kW", lb: "0", ub: "无" },
+    { name: "P_re_short", label: "新能源出力缺口", unit: "万kW", lb: "0", ub: "无" },
+  ],
+  cons: [
+    { name: "火电总出力定义", lhs: "P_thermal[t]", op: "==", rhs: "P_coal[*, t] + P_gas[*, t] + P_bio[*, t]" },
+    { name: "新能源出力缺口定义", lhs: "P_re_short[t]", op: ">=", rhs: "500 - P_wind_act[*, t] - P_pv_act[*, t]" },
+  ],
+  obj: { sense: "min", terms: [{ coef: "2", expr: "P_re_short[t]" }] },
+  cols: [
+    { name: "核电", expr: "P_nuc[t]", plot: true },
+    { name: "风电", expr: "P_wind_act[t]", plot: true },
+    { name: "光伏", expr: "P_pv_act[t]", plot: true },
+    { name: "煤电", expr: "P_coal[t]", plot: true },
+    { name: "气电", expr: "P_gas[t]", plot: true },
+    { name: "负荷", expr: "actual_load[t]", plot: true },
+    { name: "生物质", expr: "P_bio[t]", plot: false },
+    { name: "水电", expr: "P_hydro[t]", plot: false },
+    { name: "光热", expr: "P_csp[t]", plot: false },
+    { name: "新能源友好电站", expr: "P_fr_out[t]", plot: false },
+    { name: "电化学储能", expr: "P_bat_d[t] - P_bat_c[t]", plot: false },
+    { name: "抽水蓄能", expr: "P_ps_g[t] - P_ps_p[t]", plot: false },
+    { name: "电力不足", expr: "-P_shed[t]", plot: false },
+    { name: "热备用", expr: "R_hot_coal[t] + R_hot_gas[t] + R_hydro[t] + R_h2_hot[t]", plot: false },
+    { name: "火电合计", expr: "P_thermal[t]", plot: true, custom: true },
+    { name: "新能源出力缺口", expr: "P_re_short[t]", plot: true, custom: true },
+  ],
+};
+
+// 算式 → 语法树。节点：{op:"num",num} {op:"var",name,off} {op:"+",a,b} {op:"neg",a} {op:"fn",fn,args}
+function parse(src) {
+  const s = String(src).trim();
+  if (!s) throw new ExprError("算式是空的");
+  const re = /\s*(?:(\d+(?:\.\d+)?)|([A-Za-z_]\w*)|(==|<=|>=|[+\-*/(),\[\]]))/y, toks = [];
+  let i = 0;
+  while (i < s.length) {
+    re.lastIndex = i;
+    const m = re.exec(s);
+    if (!m) throw new ExprError("无法识别的写法：「" + s.slice(i).trim() + "」，在：" + s);
+    toks.push(m[1] ? ["num", +m[1]] : m[2] ? ["id", m[2]] : ["op", m[3]]);
+    i = re.lastIndex;
+  }
+  let p = 0;
+  const isOp = (t, v) => toks[p] && toks[p][0] === "op" && toks[p][1] === v;
+  function expr() { let n = term(); while (isOp(p, "+") || isOp(p, "-")) { const op = toks[p++][1]; n = { op, a: n, b: term() }; } return n; }
+  function term() { let n = unary(); while (isOp(p, "*") || isOp(p, "/")) { const op = toks[p++][1]; n = { op, a: n, b: unary() }; } return n; }
+  function unary() { if (isOp(p, "-")) { p++; return { op: "neg", a: unary() }; } if (isOp(p, "+")) { p++; return unary(); } return primary(); }
+  function primary() {
+    const t = toks[p];
+    if (!t) throw new ExprError("算式没写完，在：" + s);
+    if (t[0] === "num") { p++; return { op: "num", num: t[1] }; }
+    if (isOp(p, "(")) { p++; const n = expr(); if (!isOp(p, ")")) throw new ExprError("缺少右括号，在：" + s); p++; return n; }
+    if (t[0] !== "id") throw new ExprError("多写了一个「" + t[1] + "」，在：" + s);
+    p++;
+    if (isOp(p, "[")) return { op: "var", name: t[1], off: parseIndex(t[1]) };
+    if (isOp(p, "(")) {   // 函数：sum / max / min / abs
+      p++;
+      const args = [expr()];
+      while (isOp(p, ",")) { p++; args.push(expr()); }
+      if (!isOp(p, ")")) throw new ExprError(t[1] + "( 后面缺少右括号，在：" + s);
+      p++;
+      return { op: "fn", fn: t[1], args };
+    }
+    throw new ExprError("变量「" + t[1] + "」要带下标，写成 " + t[1] + "[t]，在：" + s);
+  }
+  function parseIndex(name) {   // 允许 [t] [*, t] [t-1] [t+2]；没关闭的 ] 直接落到“下标写法不对”
+    p++;
+    const parts = [];
+    while (toks[p] && !isOp(p, "]")) parts.push(toks[p++]);
+    if (!toks[p]) throw new ExprError("变量「" + name + "」的下标缺少 ]，在：" + s);
+    p++;
+    let q = 0, off = 0;
+    if (parts[q] && parts[q][0] === "op" && parts[q][1] === "*") { q++; if (parts[q] && parts[q][0] === "op" && parts[q][1] === ",") q++; }
+    if (parts[q] && parts[q][0] === "id" && parts[q][1] === "t") q++;
+    else if (parts[q] && parts[q][0] === "id" && parts[q + 1] && parts[q + 1][1] === ",") throw new ExprError("变量「" + name + "」：原型里变量已经按全部机组求和，下标写 [t] 或 [*, t]，在：" + s);
+    else throw new ExprError("变量「" + name + "」的下标只能写 t、t-1、t+1，在：" + s);
+    if (parts[q] && (parts[q][1] === "+" || parts[q][1] === "-")) {
+      const sign = parts[q++][1] === "-" ? -1 : 1;
+      if (!parts[q] || parts[q][0] !== "num") throw new ExprError("变量「" + name + "」的下标里 " + sign + " 后面要跟整数，在：" + s);
+      off = sign * parts[q++][1];
+    }
+    if (q < parts.length) throw new ExprError("变量「" + name + "」的下标写法不对，在：" + s);
+    return off;
+  }
+  const n = expr();
+  if (p < toks.length) throw new ExprError("「" + toks[p][1] + "」附近写法不对，在：" + s);
+  return n;
+}
+
+// 求第 t 小时的值。ctx 为 "linear" 时只允许线性算式（约束、目标用），"free" 允许 max/min/abs（结果列用）
+function ev(n, env, t, ctx) {
+  switch (n.op) {
+    case "num": return n.num;
+    case "var": {
+      const s = env[n.name];
+      if (!s) { const e = new ExprError("未定义的变量：" + n.name); e.undefinedVar = true; throw e; }
+      let i = t + n.off;
+      if (i < 0) i = 0;   // ponytail: 原型没有期初值，第 0 小时之前的下标按第 0 小时算；接真实模型时读初态变量
+      if (i >= s.length) throw new ExprError(n.name + " 在第 " + t + " 小时的下标 t+" + n.off + " 越出范围");
+      return s[i];
+    }
+    case "+": return ev(n.a, env, t, ctx) + ev(n.b, env, t, ctx);
+    case "-": return ev(n.a, env, t, ctx) - ev(n.b, env, t, ctx);
+    case "neg": return -ev(n.a, env, t, ctx);
+    case "*":
+      if (n.a.op !== "num" && n.b.op !== "num") throw new ExprError("两个变量不能相乘，只能写「系数 × 变量」");
+      return ev(n.a, env, t, ctx) * ev(n.b, env, t, ctx);
+    case "/": {
+      const d = ev(n.b, env, t, ctx);
+      if (n.b.op !== "num" || d === 0) throw new ExprError("除号右边只能是 非 0 的数字");
+      return ev(n.a, env, t, ctx) / d;
+    }
+    case "fn": {
+      if (n.fn === "sum") return n.args.reduce((a, x) => a + ev(x, env, t, ctx), 0);
+      if (ctx === "linear") throw new ExprError("约束和目标里只能写线性算式，" + n.fn + "() 只能用在结果列");
+      const v = n.args.map(x => ev(x, env, t, ctx));
+      if (n.fn === "max") return Math.max(...v);
+      if (n.fn === "min") return Math.min(...v);
+      if (n.fn === "abs") return Math.abs(v[0]);
+      throw new ExprError("没有函数 " + n.fn + "()");
+    }
+  }
+}
+
+function num(s, what) {
+  const x = Number(s);
+  if (s.trim() === "" || !Number.isFinite(x)) throw new ExprError(what + " 不是数字：" + s);
+  return x;
+}
+function bounds(v) {
+  const lb = v.lb.trim() === "" || v.lb.trim() === "无" ? 0 : num(v.lb, "变量「" + v.name + "」的下界");
+  const ub = v.ub.trim() === "" || v.ub.trim() === "无" ? Infinity : num(v.ub, "变量「" + v.name + "」的上界");
+  if (ub < lb) throw new ExprError("变量「" + v.name + "」的上界小于下界");
+  return [lb, ub];
+}
+// 目标里变量 X[t] 的系数（只认 X[t]、k*X[t]、X[t]*k；不含 X 的项算 0；含 X 但认不出返回 NaN）
+function coefOf(terms, name) {
+  const has = n => n.op === "var" ? n.name === name : ["a", "b"].some(k => n[k] && has(n[k])) || !!(n.args && n.args.some(x => has(x)));
+  const lin = n => !has(n) ? 0
+    : n.op === "var" ? (n.off === 0 ? 1 : null)
+    : n.op === "neg" ? (() => { const k = lin(n.a); return k === null ? null : -k; })()
+    : n.op === "*" && n.a.op === "num" ? (() => { const k = lin(n.b); return k === null ? null : k * n.a.num; })()
+    : n.op === "*" && n.b.op === "num" ? (() => { const k = lin(n.a); return k === null ? null : k * n.b.num; })() : null;
+  let c = 0;
+  for (const t of terms) { const k = lin(parse(t.expr)); if (k === null) return NaN; c += k; }
+  return c;
+}
+
+// 演示求解：默认变量取真实解；用户变量由「左端是单个用户变量」的约束逐小时算出；其余约束只校验
+function solve(st) {
+  const env = { ...DATA }, user = new Set(st.vars.map(v => v.name)), B = {}, notes = [];
+  for (const v of st.vars) {
+    if (v.name in env) throw new ExprError("变量名「" + v.name + "」与已有变量重复");
+    B[v.name] = bounds(v);
+  }
+  const ks = st.cons.map(c => ({ c, lhs: parse(c.lhs), rhs: parse(c.rhs) }));
+  for (const k of ks) if (!["==", ">=", "<="].includes(k.c.op)) throw new ExprError("约束「" + k.c.name + "」的关系只能是 ==、>=、<=");
+  // 每个用户变量由「第一条左端是它的约束」定义，其余约束只校验
+  const definer = {};
+  for (const k of ks) if (k.lhs.op === "var" && user.has(k.lhs.name) && !(k.lhs.name in definer)) definer[k.lhs.name] = k;
+  let progress = true;
+  while (progress) {   // 右端引用了还没算出来的用户变量时，等下一轮
+    progress = false;
+    for (const k of ks) {
+      if (k.done) continue;
+      const L = k.lhs;
+      if (L.op !== "var" || L.off !== 0 || definer[L.name] !== k) { k.done = true; k.check = true; continue; }
+      let vals = [];
+      try { for (let t = 0; t < T; t++) vals.push(ev(k.rhs, env, t, "linear")); }
+      catch (e) { if (e.undefinedVar) continue; throw e; }
+      const [lb, ub] = B[L.name], dir = st.obj.sense === "min" ? 1 : -1, coef = coefOf(st.obj.terms, L.name) * dir;
+      let clamped = 0;
+      k.vals = vals.map(r => {
+        let x = r;
+        if (k.c.op === ">=" && coef > 0) x = Math.max(lb, r);
+        if (k.c.op === "<=" && coef < 0) x = Math.min(ub, r);
+        const y = Math.min(ub, Math.max(lb, x));
+        if (y !== x) clamped++;
+        return +y.toFixed(6);
+      });
+      k.done = true; k.clamped = clamped; progress = true;
+      env[L.name] = k.vals;
+      if (k.c.op !== "==" && !(coef > 0) && !(coef < 0)) notes.push("变量「" + L.name + "」在目标里的系数认不出（按 0 处理），约束「" + k.c.name + "」的解取约束右端");
+    }
+  }
+  const checks = ks.map(k => {
+    if (!k.done) return { text: "左端变量定不下来：右端引用了它自己或没定义的变量", bad: true };
+    if (!k.check) return k.clamped ? { text: "已生成；有 " + k.clamped + " 小时与上下界冲突，按上下界截断", bad: true } : { text: "已生成 " + T + " 行", bad: false };
+    let worst = 0;
+    try {
+      for (let t = 0; t < T; t++) {
+        const a = ev(k.lhs, env, t, "linear"), b = ev(k.rhs, env, t, "linear");
+        worst = Math.max(worst, k.c.op === ">=" ? b - a : k.c.op === "<=" ? a - b : Math.abs(a - b));
+      }
+    } catch (e) { if (!e.undefinedVar) throw e; return { text: e.message + "，这条约束没法校验", bad: true }; }
+    return worst <= 1e-6 ? { text: "校验通过（默认变量不重排）", bad: false } : { text: "最大违反 " + worst.toFixed(2), bad: true };
+  });
+  const colErrs = [], cols = st.cols.map(c => {
+    try { const v = []; for (let t = 0; t < T; t++) v.push(ev(parse(c.expr), env, t, "free")); return { name: c.name, expr: c.expr, v, sum: v.reduce((a, x) => a + x, 0) }; }
+    catch (e) { colErrs.push("结果列「" + c.name + "」：" + e.message); return { name: c.name, expr: c.expr, v: null, sum: NaN }; }
+  });
+  const terms = st.obj.terms.map(t => {
+    let s = 0; for (let h = 0; h < T; h++) s += ev(parse(t.expr), env, h, "linear");
+    return { coef: num(t.coef, "目标项「" + t.expr + "」的系数"), expr: t.expr, value: num(t.coef, "目标项「" + t.expr + "」的系数") * s };
+  });
+  const added = terms.reduce((a, t) => a + t.value, 0);
+  return { cols, checks, terms, notes, colErrs, added, total: BASE.cost + added, userCons: ks.filter(k => !k.check && k.done).length };
+}
+
+if (typeof document !== "undefined") (function initUi() {
+  const $ = s => document.querySelector(s);
+  const esc = x => String(x).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const fmt = x => (Math.abs(x) < 1e-9 ? 0 : x).toFixed(2);
+  const inp = (path, val, cls) => '<input class="' + (cls || "") + '" data-p="' + path + '" value="' + esc(val) + '">';
+  const btnDel = (act, i) => '<button data-act="' + act + '" data-i="' + i + '">删</button>';
+  let last = null, lastFocus = null, xs = [], plotted = [];
+
+  function msg(text, bad) { const m = $("#msg"); m.textContent = text; m.className = "msg" + (bad ? " bad" : ""); }
+  const box = { bad: false, list: [] };
+  function say(text, bad) { box.bad = bad; box.list.push(text); }
+
+  function refs(name) {
+    const hit = s => new RegExp("(?<![A-Za-z0-9_])" + name + "(?![A-Za-z0-9_])").test(s), r = [];
+    for (const c of state.cons) if (hit(c.lhs) || hit(c.rhs)) r.push("约束「" + c.name + "」");
+    for (const t of state.obj.terms) if (hit(t.expr)) r.push("目标项「" + t.expr + "」");
+    for (const c of state.cols) if (hit(c.expr)) r.push("结果列「" + c.name + "」");
+    return r;
+  }
+  const form = sel => Object.fromEntries([...document.querySelectorAll(sel)].map(e => [e.dataset.n, e.value.trim()]));
+
+  function renderVars() {
+    const dv = Object.keys(DATA);
+    $("#vars").innerHTML = '<table class="vars"><tr><th>名字</th><th>显示名</th><th>单位</th><th>下界</th><th>上界</th><th></th></tr>' +
+      state.vars.map((v, i) => '<tr><td class="mono ins" data-name="' + v.name + '">' + v.name + '</td><td>' + inp("vars." + i + ".label", v.label) + '</td><td>' + inp("vars." + i + ".unit", v.unit) +
+        '</td><td>' + inp("vars." + i + ".lb", v.lb) + '</td><td>' + inp("vars." + i + ".ub", v.ub) + '</td><td>' + btnDel("delVar", i) + '</td></tr>').join("") +
+      '<tr class="new"><td><input data-n="name" placeholder="P_xxx"></td><td><input data-n="label" placeholder="中文名"></td><td><input data-n="unit" value="万kW"></td><td><input data-n="lb" value="0"></td><td><input data-n="ub" placeholder="无"></td><td><button data-act="addVar">加</button></td></tr></table>' +
+      '<details><summary>系统默认变量（' + dv.length + ' 个，点击名字插入算式）</summary><table><tr><th>名字</th><th>含义</th><th style="text-align:right">24h 合计</th></tr>' +
+      dv.map(k => '<tr><td class="mono ins" data-name="' + k + '">' + k + '</td><td>' + (NAMES[k] || "") + '</td><td style="text-align:right">' + fmt(DATA[k].reduce((a, x) => a + x, 0)) + '</td></tr>').join("") + '</table></details>';
+  }
+  function renderCons() {
+    const op = (c, i) => '<select data-p="cons.' + i + '.op">' + ["==", ">=", "<="].map(o => '<option' + (c.op === o ? " selected" : "") + '>' + o + '</option>').join("") + '</select>';
+    const st = i => !last || !last.checks[i] ? '<span class="tag">待求解</span>' : '<span class="' + (last.checks[i].bad ? "bad-text" : "ok") + '">' + esc(last.checks[i].text) + '</span>';
+    $("#cons").innerHTML = '<table class="cons"><tr><th>名字</th><th>左端</th><th>关系</th><th>右端</th><th>求解后</th><th></th></tr>' +
+      state.cons.map((c, i) => '<tr><td>' + inp("cons." + i + ".name", c.name) + '</td><td>' + inp("cons." + i + ".lhs", c.lhs, "mono") + '</td><td>' + op(c, i) + '</td><td>' + inp("cons." + i + ".rhs", c.rhs, "mono") + '</td><td>' + st(i) + '</td><td>' + btnDel("delCon", i) + '</td></tr>').join("") +
+      '<tr class="new"><td><input data-n="name" placeholder="约束名"></td><td>' + (state.vars.length ? '<select data-n="lhs" class="mono">' + state.vars.map(v => '<option>' + v.name + '[t]</option>').join("") + '</select>' : '<input data-n="lhs" class="mono" placeholder="先建变量">') +
+      '</td><td><select data-n="op"><option>>=</option><option>==</option><option>&lt;=</option></select></td><td><input data-n="rhs" class="mono" placeholder="500 - P_wind_act[*, t]"></td><td></td><td><button data-act="addCon">加</button></td></tr></table>' +
+      '<details><summary>系统默认约束（每类按机组、按小时展开成多行；原型里只展示，不参与演示计算）</summary><table><tr><th>代码名</th><th>含义</th><th>公式</th></tr>' +
+      DEF_CONS.map(d => '<tr><td class="mono">' + d[0] + '_</td><td>' + d[1] + '</td><td class="mono">' + esc(d[2]) + '</td></tr>').join("") + '</table></details>';
+  }
+  function renderObj() {
+    const val = i => last ? fmt(last.terms[i].value) : "";
+    $("#obj").innerHTML = '<div style="margin-bottom:6px">方向 <select data-p="obj.sense" style="width:auto"><option value="min"' + (state.obj.sense === "min" ? " selected" : "") + '>最小化</option><option value="max"' + (state.obj.sense === "max" ? " selected" : "") + '>最大化</option></select></div>' +
+      '<table class="terms"><tr><th>系数</th><th>算式</th><th>值（万元）</th><th></th></tr>' +
+      '<tr><td>1</td><td class="tag">默认目标：燃料 + 运维 + 各项罚金（系统自带）</td><td>' + fmt(BASE.cost) + '</td><td></td></tr>' +
+      state.obj.terms.map((t, i) => '<tr><td>' + inp("obj." + i + ".coef", t.coef) + '</td><td>' + inp("obj." + i + ".expr", t.expr, "mono") + '</td><td>' + val(i) + '</td><td>' + btnDel("delTerm", i) + '</td></tr>').join("") +
+      '<tr class="new"><td><input data-n="coef" value="1"></td><td><input data-n="expr" class="mono" placeholder="2 * P_re_short[t]"></td><td></td><td><button data-act="addTerm">加</button></td></tr></table>' +
+      '<div class="tag">原型里的「值」= 系数 × 该算式 24 小时的和。</div>';
+  }
+  function renderCols() {
+    const sum = i => !last ? "" : last.cols[i].v ? fmt(last.cols[i].sum) : '<span class="bad-text">出错</span>';
+    $("#cols").innerHTML = '<table class="cols"><tr><th>列名</th><th>算式（选一个变量，或几个变量的组合）</th><th>来源</th><th>24h 合计</th><th></th></tr>' +
+      state.cols.map((c, i) => '<tr><td>' + inp("cols." + i + ".name", c.name) + '</td><td>' + inp("cols." + i + ".expr", c.expr, "mono") + '</td><td class="tag">' + (c.custom ? "自定义" : "默认") + '</td><td style="text-align:right">' + sum(i) + '</td><td>' + (c.custom ? btnDel("delCol", i) : "") + '</td></tr>').join("") +
+      '<tr class="new"><td><input data-n="name" placeholder="列名"></td><td><input data-n="expr" class="mono" placeholder="P_coal[t] + P_gas[t]"></td><td></td><td></td><td><button data-act="addCol">加</button></td></tr></table>' +
+      '<div class="tag">默认列的算式可以改，不能删。</div>';
+  }
+  function renderLegend() {
+    const n = state.cols.filter(c => c.plot).length;
+    $("#legend").innerHTML = state.cols.map(c => '<label><input type="checkbox" data-plot="' + c.name + '"' + (c.plot ? " checked" : "") + (c.plot || n < 8 ? "" : " disabled") + '><i style="background:' + (c.plot ? PAL[state.cols.filter(x => x.plot).findIndex(x => x === c) % 8] : "#e7e7e7") + '"></i>' + esc(c.name) + '</label>').join("");
+  }
+  function drawChart() {
+    const W = 760, H = 300, L = 52, R = 14, Tp = 12, B = 28;
+    let lo = 0, hi = 0;
+    for (const s of plotted) for (const x of s.v) { if (x < lo) lo = x; if (x > hi) hi = x; }
+    if (hi - lo < 1e-9) hi = lo + 1;
+    const pad = (hi - lo) * 0.06; hi += pad; if (lo < 0) lo -= pad;
+    xs = Array.from({ length: T }, (_, t) => L + (W - L - R) * t / (T - 1));
+    const Y = v => Tp + (H - Tp - B) * (1 - (v - lo) / (hi - lo));
+    const dec = (hi - lo) / 5 >= 10 ? 0 : 1, tick = v => v.toFixed(dec);
+    let g = "";
+    for (let k = 0; k <= 5; k++) {
+      const v = lo + (hi - lo) * k / 5, y = Y(v).toFixed(1);
+      g += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y + '" y2="' + y + '" stroke="#e7e7e7"/><text x="' + (L - 6) + '" y="' + (+y + 4) + '" text-anchor="end" class="tick">' + tick(v) + '</text>';
+    }
+    for (let t = 0; t < T; t += 2) g += '<text x="' + xs[t].toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" class="tick">' + t + '</text>';
+    g += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + (H - B) + '" y2="' + (H - B) + '" stroke="#c2c2c2"/>';
+    g += plotted.map(s => '<polyline fill="none" stroke="' + s.color + '" stroke-width="2" stroke-linejoin="round" points="' + s.v.map((v, t) => xs[t].toFixed(1) + "," + Y(v).toFixed(1)).join(" ") + '"/>').join("");
+    g += '<line id="cross" y1="' + Tp + '" y2="' + (H - B) + '" stroke="#c2c2c2" visibility="hidden"/><text x="6" y="' + (H - 8) + '" class="tick">小时</text>';
+    $("#chart").innerHTML = g;
+    $("#chart")._X = { L, span: W - L - R };
+  }
+  function renderResult() {
+    $("#tiles").innerHTML = [
+      ["默认目标（万元）", fmt(BASE.cost)],
+      ["新增目标项（万元）", fmt(last.added)],
+      ["合计（" + (state.obj.sense === "min" ? "最小化" : "最大化") + "，万元）", fmt(last.total)],
+      ["规模", "默认：变量 " + BASE.vars + "、约束 " + BASE.cons + " 行；新增：变量 " + state.vars.length * T + "、约束 " + last.userCons * T + " 行、目标 " + state.obj.terms.length + " 项"],
+    ].map(x => '<div class="tile"><div class="k">' + x[0] + '</div><div class="v">' + x[1] + '</div></div>').join("");
+    plotted = state.cols.filter(c => c.plot).map((c, i) => ({ name: c.name, color: PAL[i], v: last.cols[state.cols.indexOf(c)].v })).filter(s => s.v);
+    drawChart();
+    const cs = state.cols.map((c, i) => ({ ...c, v: last.cols[i].v }));
+    $("#tbl").innerHTML = '<tr><th>hour</th>' + cs.map(c => '<th class="' + (c.custom ? "cus" : "") + '" title="' + esc(c.expr) + '">' + esc(c.name) + '</th>').join("") + '</tr>' +
+      Array.from({ length: T }, (_, t) => '<tr><td>' + t + '</td>' + cs.map(c => '<td class="' + (c.custom ? "cus" : "") + '">' + (c.v ? fmt(c.v[t]) : "—") + '</td>').join("") + '</tr>').join("");
+  }
+  function renderAll() { renderVars(); renderCons(); renderObj(); renderCols(); renderLegend(); if (last) renderResult(); }
+
+  function run() {
+    box.bad = false; box.list = [];
+    let r;
+    try { r = solve(state); }
+    catch (e) { say("求解失败：" + e.message + "（下面仍是上一次的结果）", true); msg(box.list.join("；"), true); return; }
+    last = r;
+    for (const e of r.colErrs) say(e, true);
+    for (const n of r.notes) say(n, false);
+    if (r.checks.some(c => c.bad)) say("有约束没满足，见②里「求解后」一列", true);
+    if (state.obj.sense === "max") say("选了最大化：原型不会重排默认变量，只重算用户变量和目标值", false);
+    if (!box.list.length) say("求解完成：新增变量 " + state.vars.length * T + " 个、约束 " + r.userCons * T + " 行", false);
+    msg(box.list.join("；"), box.bad);
+    renderCons(); renderObj(); renderCols(); renderResult();
+  }
+
+  // 事件：输入即写入 state；按钮按 data-act 分发
+  $("#run").addEventListener("click", run);
+  document.addEventListener("focusin", e => { if (e.target.tagName === "INPUT" && e.target.dataset.p) lastFocus = e.target; });
+  document.addEventListener("input", e => {
+    const p = e.target.dataset.p;
+    if (!p) return;
+    const a = p.split(".");
+    if (a.length === 2) state[a[0]][a[1]] = e.target.value; else state[a[0]][+a[1]][a[2]] = e.target.value;
+    msg("配置改了，点「求解」刷新结果");
+  });
+  document.addEventListener("change", e => {
+    if (!e.target.dataset.plot) return;
+    state.cols.find(c => c.name === e.target.dataset.plot).plot = e.target.checked;
+    renderLegend(); if (last) renderResult();
+  });
+  document.addEventListener("click", e => {
+    const b = e.target.closest("[data-act]"), ins = e.target.closest(".ins");
+    if (ins) {
+      if (!lastFocus || !lastFocus.dataset.p) { msg("先点一下要填的算式输入框，再点变量名", true); return; }
+      const s = lastFocus.selectionStart ?? lastFocus.value.length, en = lastFocus.selectionEnd ?? s, txt = ins.dataset.name + "[t]";
+      lastFocus.value = lastFocus.value.slice(0, s) + txt + lastFocus.value.slice(en);
+      lastFocus.focus(); lastFocus.setSelectionRange(s + txt.length, s + txt.length);
+      lastFocus.dispatchEvent(new Event("input", { bubbles: true }));
+      return;
+    }
+    if (!b) return;
+    const act = b.dataset.act, i = +b.dataset.i, all = Object.keys(DATA).concat(state.vars.map(v => v.name));
+    if (act === "addVar") {
+      const f = form("#vars [data-n]");
+      if (!/^[A-Za-z_]\w*$/.test(f.name)) return msg("变量名只能用字母、数字、下划线，并且以字母或下划线开头", true);
+      if (all.includes(f.name)) return msg("变量名「" + f.name + "」已经有了", true);
+      state.vars.push({ name: f.name, label: f.label, unit: f.unit, lb: f.lb, ub: f.ub });
+    } else if (act === "delVar") {
+      const r = refs(state.vars[i].name);
+      if (r.length) return msg("变量「" + state.vars[i].name + "」被引用，不能删：" + r.join("、"), true);
+      state.vars.splice(i, 1); last = null;
+    } else if (act === "addCon") {
+      const f = form("#cons [data-n]");
+      if (!f.name || !f.rhs) return msg("约束名和右端都要填", true);
+      state.cons.push({ name: f.name, lhs: f.lhs, op: f.op, rhs: f.rhs });
+    } else if (act === "delCon") { state.cons.splice(i, 1); last = null; }
+    else if (act === "addTerm") { const f = form("#obj [data-n]"); if (f.expr) state.obj.terms.push({ coef: f.coef, expr: f.expr }); }
+    else if (act === "delTerm") { state.obj.terms.splice(i, 1); last = null; }
+    else if (act === "addCol") {
+      const f = form("#cols [data-n]");
+      if (!f.name || !f.expr) return msg("列名和算式都要填", true);
+      if (state.cols.some(c => c.name === f.name)) return msg("列名「" + f.name + "」已经有了", true);
+      state.cols.push({ name: f.name, expr: f.expr, plot: state.cols.filter(c => c.plot).length < 8, custom: true });
+    } else if (act === "delCol") {
+      state.cols.splice(i, 1); last = null;
+    }
+    renderAll(); msg("配置改了，点「求解」刷新结果");
+  });
+
+  const svg = $("#chart"), tip = $("#tip");
+  svg.addEventListener("mousemove", e => {
+    const cross = svg.querySelector("#cross"), g = svg._X;
+    if (!cross || !plotted.length) return;
+    const r = svg.getBoundingClientRect(), x = (e.clientX - r.left) * 760 / r.width;
+    const t = Math.max(0, Math.min(T - 1, Math.round((x - g.L) / g.span * (T - 1))));
+    cross.setAttribute("x1", xs[t]); cross.setAttribute("x2", xs[t]); cross.setAttribute("visibility", "visible");
+    tip.hidden = false;
+    tip.style.left = Math.min(x / 760 * r.width + 14, r.width - 180) + "px"; tip.style.top = "12px";
+    tip.innerHTML = "<b>第 " + t + " 小时</b><br>" + plotted.map(s => '<i style="display:inline-block;width:10px;height:3px;background:' + s.color + '"></i> ' + esc(s.name) + " " + fmt(s.v[t])).join("<br>");
+  });
+  svg.addEventListener("mouseleave", () => { tip.hidden = true; const c = svg.querySelector("#cross"); if (c) c.setAttribute("visibility", "hidden"); });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

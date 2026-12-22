@@ -14,6 +14,7 @@ import os
 import numpy as np
 
 from ..core.model import Model
+from ..solver.gurobi_solver import GurobiAdapter
 
 
 # 键末位是 int 但不是小时的变量组（E_hydro_curt_{uid} 键为 (uid, s)，周期弃水，
@@ -266,12 +267,32 @@ class TruncWindowStrategy:
             # ── 阶段 1：全周期松弛 LP 出下界与起始解（L1722-1736）──
             t0 = time.time()
             model.relax_integers()
-            st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
-            if st != "OPTIMAL":
-                raise RuntimeError(f"全周期松弛 LP 状态 {st}，模式 B 无法开始（查求解日志）")
-            lower = model.get_objval()
-            x = model.get_solution()
-            lp_work = model.solver.get_work()  # Gurobi=work 单位，COPT=秒
+            if isinstance(model.solver, GurobiAdapter):
+                # 2026-12-21 按对方包改：先去掉含 MT_count_coal 的检修耦合行，障碍法不做交叉解松弛 LP
+                # （对方 quickLPRelaxMaintenance=true、quickLPMethod=2、quickLPCrossover=false、
+                # quickLPRelaxWorkScale=3）。只在这一步临时不看检修行，阶段 2 起仍用完整模型；
+                # 少几行约束，下界只会更低。缺电算例全年模型带检修行解不完，对方靠这两条跑通
+                cnt_cols = cols_of("MT_count_coal") if "MT_count_coal" in model._vars else np.array([], dtype=int)
+                keep = np.ones(A.shape[0], dtype=bool)
+                if cnt_cols.size:
+                    keep = np.diff(A[:, cnt_cols].indptr) == 0  # 不含 MT_count_coal 的行（对方 mtRows=any(A(:,maintenanceCountCols),2)）
+                print(f"[trunc] 阶段 1 去掉检修行约束 {int((~keep).sum())} / {A.shape[0]} 行。", flush=True)
+                x_lp, _, st = model.solver.solve_submatrix(
+                    {"A": A[keep], "rhs": rhs[keep], "sense": sense[keep], "obj": obj,
+                     "lb": lb, "ub": ub, "vt": np.full(n, "C"), "start": np.zeros(n)},
+                    1e35, self.window_gap, "阶段1", options={"Method": 2, "Crossover": 0})
+                if x_lp is None:
+                    raise RuntimeError(f"全周期松弛 LP 状态 {st}，模式 B 无法开始（查求解日志）")
+                lower = float(obj @ x_lp + mt["obj_offset"])  # 子模型函数不返回目标值，自己乘一遍加常数项
+                x = x_lp
+                lp_work = model.solver.last_sub_work * 3.0  # 去掉行后 LP 变快，按对方系数折回原量级
+            else:
+                st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
+                if st != "OPTIMAL":
+                    raise RuntimeError(f"全周期松弛 LP 状态 {st}，模式 B 无法开始（查求解日志）")
+                lower = model.get_objval()
+                x = model.get_solution()
+                lp_work = model.solver.get_work()  # Gurobi=work 单位，COPT=秒
             self.stage_times["阶段1_LP下界"] = round(time.time() - t0, 1)
             print(f"[trunc] LP 下界 {lower:.2f}（预算基准 {lp_work:.1f}）。")
 

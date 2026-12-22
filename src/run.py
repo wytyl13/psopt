@@ -117,7 +117,7 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
     model = Model(solver=_ADAPTERS[solver](mip_gap=mip_gap, log_file=log_file,
                                            console_log=False))
     if solver == "gurobi" and horizon >= 4320:  # 大算例内存保险（2026-11-11 OOM 排查结论），同 scripts/run_full.py；小算例保持默认多线程
-        model.set_param("Threads", os.cpu_count())
+        model.set_param("Threads", 8)           # 2026-12-22 由全部核改固定 8：同对方主脚本（全程 8 线程，结果可重复）
         model.set_param("Method", 1)           # 双对偶单纯形：避开 barrier/并发的内存开销
         model.set_param("NodefileStart", 0.5)  # 分支树超 0.5GB 写到当前目录的文件
     costs = []

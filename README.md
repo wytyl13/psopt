@@ -73,7 +73,7 @@ python scripts/run_full.py --mode lp --horizon 720                          # �
 ```
 
 - solve / trunc 结果按 `output/exp/{mode}_{solver}_{horizon}h/{开跑时刻}/` 归档（log / 解 CSV / 平衡表 / meta.json / figures），重跑不覆盖；lp 模式写 output/ 根。
-- trunc 支持 CLI 断点续算；大算例（horizon ≥ 4320，gurobi）自动 Threads=1 / Method=1 / NodefileStart=0.5。
+- trunc 支持 CLI 断点续算；大算例（horizon ≥ 4320，gurobi）自动 Threads=8 / Method=1 / NodefileStart=0.5（接口入口 `src/run.py` 同）。
 - `--trunc-gap` 只作用于检修 MILP、窗口子模型、修复子模型；`--mip-gap` 只在 solve 模式生效；两模式的 LP 阶段均无 gap 概念。
 - `--trunc-save-bin`（仅 trunc + copt，默认不存）：每个窗口子模型存到本次输出目录的 `win_bin/win{首}-{末}.bin`，第 2 次（反悔上一窗 48h）覆盖第 1 次的文件，第 3 次全周期回退和修复子模型不存；bin 含模型与求解参数，不含 MIP start 和变量名。
 - trunc 结束时报的 `gap_bound =（最终目标 − LP 下界）/ 最终目标` 是计算值，不是求解器设置。

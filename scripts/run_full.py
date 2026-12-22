@@ -208,7 +208,7 @@ def main():
     # 大算例内存保险（2026-11-11 OOM 排查结论）：仅 gurobi + ≥4320h 生效，
     # 小算例保持默认多线程；Method/NodefileStart 为 Gurobi 专属参数名，COPT 不认
     if args.solver == "gurobi" and args.horizon >= 4320:
-        model.set_param("Threads", os.cpu_count())  # MIP 分支并行全核（2026-11-22 由写死 8 改自动核数；2026-11-12 OOM 定案时笔记本恰 8 核，数值不变；OOM 主源并发 LP 已由 Method=1 挡住，树超限仍落盘兜底）
+        model.set_param("Threads", 8)           # 2026-12-22 由全部核改固定 8（同 src/run.py、同对方主脚本第 105 行）。原注释：MIP 分支并行全核（2026-11-22 由写死 8 改自动核数；2026-11-12 OOM 定案时笔记本恰 8 核，数值不变；OOM 主源并发 LP 已由 Method=1 挡住，树超限仍落盘兜底）
         model.set_param("Method", 1)           # 双对偶单纯形：避开 barrier/并发的内存开销（LP 仍单线程，多线程只作用于 MIP 分支）
         model.set_param("NodefileStart", 0.5)  # 分支树超 0.5GB 落盘（落当前目录，崩了手动清）
 

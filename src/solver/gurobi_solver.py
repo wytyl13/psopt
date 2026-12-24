@@ -15,6 +15,7 @@ import os
 import numpy as np
 import scipy.sparse as sp
 from .base import BaseSolver
+from ..config import SOLVER_THREADS
 
 try:
     import gurobipy as gp
@@ -28,12 +29,14 @@ class GurobiAdapter(BaseSolver):
     """Gurobi 求解器适配器。"""
 
     def __init__(self, mip_gap: Optional[float] = None, log_file: Optional[str] = None,
-                 console_log: bool = True):
+                 console_log: bool = True, threads: Optional[int] = None):
         """初始化 Gurobi 环境与模型容器。
 
         Args:
             mip_gap (Optional[float]): MIP 相对容差；None 用 Gurobi 默认。
             log_file (Optional[str]): 求解日志文件路径；None 关闭日志。
+            threads (Optional[int]): 求解线程数；None 用 src/config.py 的 SOLVER_THREADS。
+                在 env 级设置，主模型的每次求解（任何时域长度）都用它；截断子模型见 self.threads。
 
         Returns:
             None
@@ -54,6 +57,9 @@ class GurobiAdapter(BaseSolver):
             self.env.setParam("OutputFlag", 0)  # 默认关闭详细的求解日志
         if self.mip_gap is not None:
             self.env.setParam("MIPGap", self.mip_gap)
+        # 2026-12-23 全阶段统一线程数（原：≥4320h 的主模型在入口写死 8，小算例和窗口子模型用全部核）
+        self.threads: int = SOLVER_THREADS if threads is None else int(threads)
+        self.env.setParam("Threads", self.threads)
         self.env.start()
         self.model = gp.Model(env=self.env)
 
@@ -61,6 +67,12 @@ class GurobiAdapter(BaseSolver):
     def set_param(self, key: str, value: Any) -> None:
         """设置 Gurobi 参数（如 LogToConsole、TimeLimit、MIPGap）。"""
         self.model.setParam(key, value)
+
+
+    def get_param(self, key: str) -> Any:
+        """读取主模型当前 Gurobi 参数值（阶段间临时改参数后恢复用）。"""
+        self.model.update()  # 模型级参数 setParam 后要先刷新才能读到新值
+        return getattr(self.model.Params, key)
 
 
     def get_num_vars(self) -> int:
@@ -362,20 +374,24 @@ class GurobiAdapter(BaseSolver):
             options (Optional[Dict[str, Any]]): 追加设置的 Gurobi 参数（在下面固定参数之后设）；
                 阶段 1 松弛 LP 用它指定 Method=2、Crossover=0。
 
+        Method 默认 1（对偶单纯形，同 MATLAB quickParams 的 Method=1；2026-12-23 定）：
+        窗口、切负荷修复、备用修正的子模型都用它，原设置是 Gurobi 自动（-1）。
+
         Returns:
             tuple: (自由列取值 ndarray 或 None, mipgap 或 None, 状态字符串)。
         """
         m = gp.Model(f"trunc_{tag}")
         m.setParam("OutputFlag", 0)
-        # 2026-11-23：大子模型（全周期回退 ~559 万行）压 8 线程——MIP 内存随线程数线性涨，防 40 线程
-        # 顶爆提交内存（COPT 1104h 实证）；小窗口子模型维持默认全核（同 copt_adapter）
-        m.setParam("Threads", 8 if sub["A"].shape[0] < 1_000_000 else min(8, os.cpu_count()))
+        # 线程数与主模型统一（2026-11-23 的 OOM 教训仍适用：线程越多 MIP 内存越大，全周期回退子模型 ~559 万行）
+        m.setParam("Threads", int(self.threads))  # 与主模型同线程数（2026-12-23 统一；原按子模型规模取 8 或全核）
         m.setParam("WorkLimit", float(budget))
         m.setParam("MIPGap", gap)
         m.setParam("MIPFocus", 1)
         m.setParam("Heuristics", 0.2)
         m.setParam("DualReductions", 0)
-        for k, v in (options or {}).items():
+        opts = {"Method": 1}
+        opts.update(options or {})
+        for k, v in opts.items():
             m.setParam(k, v)
         y = m.addMVar(int(sub["lb"].size), lb=sub["lb"], ub=sub["ub"])
         int_cols = np.isin(sub["vt"], ["B", "I"])

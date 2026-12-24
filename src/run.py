@@ -82,7 +82,8 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
         step_size (int): 滚动步长，默认 168（仅 mode='annual'）。
         mip_gap (float): MILP 相对容差，默认 0.05（仅 mode='annual'）。
         solver (str): 求解器 'gurobi' / 'copt' / 'cplex' / 'highs'，默认 gurobi。
-            gurobi 且 horizon ≥ 4320 时设 Threads、Method、NodefileStart 三个参数控内存（同 scripts/run_full.py）。
+            gurobi 且 horizon ≥ 4320 时设 Method、NodefileStart 两个参数控内存（同 scripts/run_full.py）；
+            线程数统一取 src/config.py 的 SOLVER_THREADS，检修 MILP 算法取 MAINTENANCE_METHOD。
         log_file (str): 求解日志文件路径；None 关闭日志。
         mode (str): 求解模式，默认 'trunc'（截断窗口求解模式 B，MATLAB trunc 口径，全年 8760h 用；API 默认，DECISIONS 2026-12-18）；
             'annual' 为每窗解全年模型的五阶段策略（window_size、step_size、mip_gap 只在这时生效）。
@@ -118,8 +119,8 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
     model = Model(solver=_ADAPTERS[solver](mip_gap=mip_gap, log_file=log_file,
                                            console_log=False))
     if solver == "gurobi" and horizon >= 4320:  # 大算例内存保险（2026-11-11 OOM 排查结论），同 scripts/run_full.py；小算例保持默认多线程
-        model.set_param("Threads", 8)           # 2026-12-22 由全部核改固定 8：同对方主脚本（全程 8 线程，结果可重复）
-        model.set_param("Method", 1)           # 双对偶单纯形：避开 barrier/并发的内存开销
+        # 线程数不在这里设：由 GurobiAdapter 按 src/config.py 的 SOLVER_THREADS 在 env 级统一设置（2026-12-23）
+        model.set_param("Method", 1)           # 双对偶单纯形：避开 barrier/并发的内存开销（模式 B 阶段 3 起 TruncWindowStrategy 改设 Method=2）
         model.set_param("NodefileStart", 0.5)  # 分支树超 0.5GB 写到当前目录的文件
     costs = []
     for zone in raw["zones"]:
@@ -145,12 +146,78 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
     else:
         raise ValueError(f"未知求解模式: {mode}")
 
-    sol = SolutionExtractor(model).extract_all()
+    return build_result(model, raw)
+
+
+def build_result(model: Model, raw: Dict[str, Any], sol: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """提取解并组装结果五项（run_optimization、scripts/run_full.py 共用，两处出的结构相同）。
+
+    Args:
+        model (Model): 已求解的模型容器。
+        raw (dict): 建模用的数据字典。
+        sol (dict): 已提取的解（SolutionExtractor.extract_all 的返回值）；None 时在这里提取。
+
+    Returns:
+        dict: 同 run_optimization 的返回值。
+    """
+    if sol is None:
+        sol = SolutionExtractor(model).extract_all()
     reporter = Reporter(sol, raw)
     balance = reporter.build_balance_table()
     # 五项的先后同 scps 结果文件每省一段的键序（去掉不出的 order、summary），PLAN P8.2
     return {"balance": balance, "overhaul": reporter.build_overhaul(), "storage": reporter.build_storage(),
             "thermal": reporter.build_thermal(), "control_moment": reporter.build_control_moment(balance)}
+
+
+def _round_result(result: Dict[str, Any]) -> Dict[str, Any]:
+    """run_optimization 返回值的取整副本（不改传进来的字典）。
+
+    只取整逐时表（balance、storage、thermal 的数值保留 3 位小数）；控制时刻表、检修计划、储能容量不取整（同 scps 结果文件）。
+    """
+    def r3(v: float) -> float:
+        return round(v, 3) + 0.0  # 加 0 去掉 -0.0（scps 结果文件里没有）
+
+    prov = dict(result)
+    prov["balance"] = dict(result["balance"], rows=[[r[0], *(r3(v) for v in r[1:])] for r in result["balance"]["rows"]])
+    prov["storage"] = [dict(item, rows=[[r3(v) for v in r] for r in item["rows"]]) for item in result["storage"]]
+    prov["thermal"] = {uid: dict(item, rows=[[t, r3(p), u] for t, p, u in item["rows"]])
+                       for uid, item in result["thermal"].items()}
+    return prov
+
+
+def _dumps_result(result: Dict[str, Any], path: str) -> str:
+    """结果序列化成一行、不带空格的 JSON 文本；含 NaN、Inf 时报 ValueError（不写文件）。"""
+    try:
+        return json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    except ValueError as e:
+        raise ValueError(f"结果含 NaN 或 Inf，不写 {path}") from e
+
+
+def province_name(raw: Dict[str, Any]) -> Optional[str]:
+    """一省数据里各分区的 province_id（各分区须相同且非空）；不一致或为空返回 None。"""
+    names = {zone["province_id"] for zone in raw["zones"]}
+    return names.pop() if len(names) == 1 else None
+
+
+def write_result_json(result: Dict[str, Any], path: str, name: str) -> str:
+    """把一省的结果（run_optimization 的返回值）写成结果 JSON 文件，带省名一层。
+
+    文件内容 {省名: run_optimization 的返回值}，同 run_provinces 写的结果文件里只有一省时的样子
+    （单省算例、多省算例的结果文件是同一种结构，2026-12-24）。
+
+    Args:
+        result (dict): 同 run_optimization 的返回值（balance、overhaul、storage、thermal、control_moment 五项）。
+        path (str): 输出文件路径，已存在则覆盖。
+        name (str): 省名（该省各分区的 province_id，见 province_name）。
+
+    Returns:
+        str: 文件路径。内容写成一行、不带空格；逐时表的数值保留 3 位小数。
+
+    Raises:
+        ValueError: 结果含 NaN、Inf（不写文件）。
+    """
+    Path(path).write_text(_dumps_result({name: _round_result(result)}, path), encoding="utf-8")
+    return path
 
 
 _MODE_LABELS = {"prediction": "消纳", "safety": "保供"}  # 业务模式 → 结果里的键、结果文件名后缀（同 scps）
@@ -195,10 +262,10 @@ def run_provinces(input_path: str, log_file: Optional[str] = None,
         for i, raw in enumerate(provs, 1):
             if not isinstance(raw, dict):
                 raise ValueError(f"{input_path} 第 {i} 个元素不是对象（省的数据），当前 {type(raw).__name__}")
-            names = {zone["province_id"] for zone in raw["zones"]}
-            name = names.pop() if len(names) == 1 else None
+            name = province_name(raw)
             if not name:
-                raise ValueError(f"{input_path} 第 {i} 个省各分区的 province_id 须相同且非空，当前 {sorted(map(str, names))}")
+                raise ValueError(f"{input_path} 第 {i} 个省各分区的 province_id 须相同且非空，当前 "
+                                 f"{sorted({str(zone['province_id']) for zone in raw['zones']})}")
             if name in result:
                 raise ValueError(f"{input_path} 里有省名相同的省：{name}")
             raw = copy.deepcopy(raw)
@@ -213,24 +280,11 @@ def run_provinces(input_path: str, log_file: Optional[str] = None,
             inter["inter_provincial_channels"] = [ch for ch in channels if ch not in bad]
             logger.info("第 %d/%d 个省 %s：开始", i, len(provs), name)
             result[name] = run_optimization(raw, log_file=log_file, **params)
-        def r3(v: float) -> float:
-            return round(v, 3) + 0.0  # 加 0 去掉 -0.0（scps 结果文件里没有）
-
-        for prov in result.values():  # 只取整逐时表；控制时刻表、检修计划、储能容量不取整（同 scps）
-            prov["balance"]["rows"] = [[r[0], *(r3(v) for v in r[1:])] for r in prov["balance"]["rows"]]
-            for item in prov["storage"]:
-                item["rows"] = [[r3(v) for v in r] for r in item["rows"]]
-            for item in prov["thermal"].values():
-                item["rows"] = [[t, r3(p), u] for t, p, u in item["rows"]]
-        return result
+        return {name: _round_result(prov) for name, prov in result.items()}  # 只取整逐时表（同 scps 结果文件）
 
     def write(result: Dict[str, Any], suffix: str) -> str:
         path = Path(input_path).with_name(f"{Path(input_path).stem}_result{suffix}.json")
-        try:
-            text = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        except ValueError as e:
-            raise ValueError(f"结果含 NaN 或 Inf，不写 {path}") from e
-        path.write_text(text, encoding="utf-8")
+        path.write_text(_dumps_result(result, str(path)), encoding="utf-8")
         return Path(os.path.abspath(path)).as_posix()  # 绝对路径（化简 ..）、用 /（同 scps 的写法；相对路径按当前目录补全）
 
     paths = {}

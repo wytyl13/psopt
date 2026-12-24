@@ -14,6 +14,7 @@ import os
 import numpy as np
 
 from ..core.model import Model
+from ..config import MAINTENANCE_METHOD
 from ..solver.gurobi_solver import GurobiAdapter
 
 
@@ -94,7 +95,7 @@ class TruncWindowStrategy:
                  window_work: float = 120.0, window_gap: float = 0.015,
                  retry_factors: tuple = (1.0, 3.0), repair_radius: int = 12,
                  feasibility_tol: float = 1e-4, integrality_tol: float = 1e-5,
-                 bin_dir: Optional[str] = None) -> None:
+                 bin_dir: Optional[str] = None, maintenance_method: Optional[int] = None) -> None:
         """保存模型与参数（默认值即 MATLAB L55-66 口径）。
 
         Args:
@@ -113,10 +114,14 @@ class TruncWindowStrategy:
             integrality_tol (float): 整数列取整偏差容差。
             bin_dir (Optional[str]): 窗口子模型 COPT bin 的保存目录（仅 COPT 后端）；
                 None 不保存。
+            maintenance_method (Optional[int]): 检修 MILP 根松弛的 Gurobi 算法，None 用 src/config.py 的
+                MAINTENANCE_METHOD（2 = 障碍法 + 节点对偶单纯形，1 = 对偶单纯形）；仅 Gurobi 生效。
+                只作用于检修 MILP 这一步，解完恢复主模型原来的 Method。
 
         Returns:
             None
         """
+        self.maintenance_method = MAINTENANCE_METHOD if maintenance_method is None else int(maintenance_method)
         assert 0 < step_hours <= window_hours
         assert lookahead_hours >= 0 and back_hours >= 0
         self.model = model
@@ -287,7 +292,7 @@ class TruncWindowStrategy:
                 x = x_lp
                 lp_work = model.solver.last_sub_work * 3.0  # 去掉行后 LP 变快，按对方系数折回原量级
             else:
-                st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
+                st = model.solve()  # LP 不指定 Method（≥4320h 时入口层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
                 if st != "OPTIMAL":
                     raise RuntimeError(f"全周期松弛 LP 状态 {st}，模式 B 无法开始（查求解日志）")
                 lower = model.get_objval()
@@ -300,8 +305,23 @@ class TruncWindowStrategy:
             if mt_cols.size:
                 t0 = time.time()
                 model.set_vtype_bulk([column_vars[c] for c in mt_cols], ["B"] * mt_cols.size)
-                st = model.solve({"WorkLimit": max(360.0, 4.0 * lp_work), "MIPGap": self.window_gap,
-                                  "MIPFocus": 1, "Heuristics": 0.2, "DualReductions": 0})
+                # 系数 10：原 4 倍 → 6 倍（2026-12-23，天河算例实测需要 lp_work 的 4.9 倍）→ 10 倍（2026-12-24，
+                # 海南真实算例根松弛 2412 工作量、全程 3308 = lp_work 的 7.6 倍，6 倍不够；10 倍留 32% 余量）。
+                # 只改检修 MILP，窗口预算（下方）仍是 4 倍。
+                mt_opts = {"WorkLimit": max(360.0, 10.0 * lp_work), "MIPGap": self.window_gap,
+                           "MIPFocus": 1, "Heuristics": 0.2, "DualReductions": 0}
+                # 检修 MILP 根松弛算法由 maintenance_method 定（默认 src/config.py 的 MAINTENANCE_METHOD=2 障碍法，
+                # 节点仍用对偶单纯形）：对偶单纯形（1）在缺电算例上根松弛解不完，2026-12-22 实测。
+                # 只作用于这一步，解完恢复原 Method（固定状态 LP / 修正 LP 仍按入口的设置）
+                mt_prev_method = None
+                if isinstance(model.solver, GurobiAdapter):
+                    mt_prev_method = model.solver.get_param("Method")
+                    mt_opts["Method"] = self.maintenance_method
+                    if self.maintenance_method == 2:
+                        mt_opts["NodeMethod"] = 1
+                st = model.solve(mt_opts)
+                if mt_prev_method is not None:
+                    model.solver.set_param("Method", mt_prev_method)
                 if not model.solver.has_solution():
                     raise RuntimeError(f"煤电检修安排阶段未获可行解（{st}），不采用无检修替代结果")
                 xm = model.get_solution()
@@ -352,10 +372,14 @@ class TruncWindowStrategy:
                 win = f"win{first}-{last}"
                 bin_path = os.path.join(self.bin_dir, f"{win}.bin") if self.bin_dir and not use_full else None
                 best, retried = None, False  # best=(解, gap, 状态)
+                # 全周期回退档根松弛改用障碍法 + 交叉（2026-12-24 定）：对偶单纯形在海南真实算例的
+                # 回退子模型上停滞（181 万次迭代、2438 工作量仍没解完根松弛 LP），同一子模型障碍法 198 工作量解完。
+                # 其余窗口子模型仍是对偶单纯形（solve_submatrix 的默认 Method=1）。
+                sub_opts = {"Method": 2} if use_full else None
                 while True:
                     xs, gap, last_status = model.solver.solve_submatrix(
                         sub, budget * (3 if retried else 1), self.window_gap,
-                        f"{win}#{attempt}" + ("r" if retried else ""), bin_path)
+                        f"{win}#{attempt}" + ("r" if retried else ""), bin_path, sub_opts)
                     if xs is None or not np.isfinite(xs).all():
                         break
                     x_new = x0.copy()
@@ -399,10 +423,14 @@ class TruncWindowStrategy:
         # ── 阶段 3：固定全部整数后的全周期 LP（L1860-1868）──
         self.stage_times["窗口循环"] = round(time.time() - t_loop, 1)
         t0 = time.time()
+        # 阶段 3 起主模型只解固定整数后的全周期 LP（修复、修正后同样）：Gurobi 改用障碍法 + 交叉（同 MATLAB
+        # lpParams Method=quickLPMethod=2），不用入口为控内存设的对偶单纯形（2026-12-23 定，MATLAB 亦为此设置）
+        if isinstance(model.solver, GurobiAdapter):
+            model.solver.set_param("Method", 2)
         xr = np.round(x)
         model.set_bounds_bulk(int_vars, xr[is_int], xr[is_int])
         model.relax_integers()
-        st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
+        st = model.solve()  # Gurobi：上面设的 Method=2（障碍法 + 交叉）；COPT 不设，沿用适配器默认
         if st != "OPTIMAL":
             raise RuntimeError(f"固定状态全周期 LP 状态 {st}")
         x_final, final_obj = model.get_solution(), model.get_objval()
@@ -440,14 +468,14 @@ class TruncWindowStrategy:
                 model.set_bounds_bulk(int_vars, xn[is_int], xn[is_int])
                 model.set_bounds_bulk([column_vars[c] for c in shed_cols],
                                       lb[shed_cols], np.zeros(shed_cols.size))
-                st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
+                st = model.solve()  # LP 的 Method 沿用阶段 3 的设置
                 if st == "OPTIMAL":
                     x_final, final_obj, repair_applied = model.get_solution(), model.get_objval(), True
                     print(f"[trunc] 修复后 LP 目标值 {final_obj:.2f}。")
                 else:
                     model.set_bounds_bulk([column_vars[c] for c in shed_cols],
                                           lb[shed_cols], ub[shed_cols])  # 撤修复上界，重解恢复 X 属性
-                    model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
+                    model.solve()  # LP 的 Method 沿用阶段 3 的设置
                     print(f"[trunc] 修复后 LP 状态 {st}，保留修复前结果。")
             else:
                 print(f"[trunc] 局部零失负荷修正未成功（{rst}），快速结果仍有失负荷，需扩大窗口或用模式 A 核查。")
@@ -495,8 +523,10 @@ class TruncWindowStrategy:
                     lb_m[on_c], ub_m[on_c] = 1.0, 1.0
                 sub = self._submodel(A, rhs, sense, obj, lb_m, ub_m, vt_r, x_final, free)
                 # 比价模式：备用罚金远小于局部成本的 1.5%，间隙须收紧
+                # 预算 6 倍窗口预算（2026-12-23 定，MATLAB 同改；原 2 倍）：硬性清零只许增开机组，
+                # 旧版基准算例实测需要 273 工作量，2 倍窗口预算（约 240）不够。切负荷修复仍是 2 倍
                 xs, _, rst = model.solver.solve_submatrix(
-                    sub, 2.0 * win_work, self.window_gap if mode == 1 else 1e-4, f"reserve#{mode}")
+                    sub, 6.0 * win_work, self.window_gap if mode == 1 else 1e-4, f"reserve#{mode}")
                 if xs is None or not np.isfinite(xs).all():
                     print(f"[trunc] 备用修正（{name}）的局部模型无可行解（{rst}）。")
                     continue
@@ -506,7 +536,7 @@ class TruncWindowStrategy:
                 model.set_bounds_bulk(int_vars, xn[is_int], xn[is_int])
                 model.set_bounds_bulk(shed_vars, lb[shed_cols], shed_cap)
                 restore = True
-                st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
+                st = model.solve()  # LP 的 Method 沿用阶段 3 的设置
                 if st == "OPTIMAL" and model.get_objval() < final_obj - 1e-6 * abs(final_obj):
                     print(f"[trunc] 备用修正（{name}）：目标 {final_obj:.8g} → {model.get_objval():.8g}。")
                     x_final, final_obj = model.get_solution(), model.get_objval()
@@ -517,7 +547,7 @@ class TruncWindowStrategy:
                 xr = np.round(x_final)
                 model.set_bounds_bulk(int_vars, xr[is_int], xr[is_int])
                 model.set_bounds_bulk(shed_vars, lb[shed_cols], shed_cap)
-                st = model.solve()  # LP 不指定 Method（≥4320h 时 run_full 层已设 Method=1/Threads=8；小算例让 Gurobi 自选，障碍法在 8760h 全模型上内存/耗时不可控）
+                st = model.solve()  # LP 的 Method 沿用阶段 3 的设置
                 if st != "OPTIMAL":
                     raise RuntimeError(f"备用修正后恢复原解的全周期 LP 状态 {st}")
 

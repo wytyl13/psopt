@@ -55,6 +55,7 @@ _ADAPTERS = {"gurobi": GurobiAdapter, "copt": CoptAdapter, "cplex": CplexAdapter
              "highs": HighsAdapter}
 from src.solution.extractor import SolutionExtractor
 from src.solution.reporter import Reporter
+from src.run import build_result, province_name, write_result_json
 from src.models import (
     build_objective,
     build_coal, build_gas, build_biomass, build_nuclear, build_hydro,
@@ -92,21 +93,24 @@ def truncate(obj, full: int, n: int):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def build_full_model(horizon: int, log_file: str = None, console_log: bool = True,
-                     mip_gap: float = 0.05, solver: str = "gurobi"):
+                     mip_gap: float = 0.05, solver: str = "gurobi", input_path: str = None):
     """构建全系统模型（全部模块），返回模型容器与截断后的数据。
 
     Args:
         horizon (int): 求解时域（小时）；小于全年时截断时序，
             供暖日历保持全年长度（检修开工可行集按全年算）。
         log_file (str): 求解日志文件路径；None 关闭日志。
+        input_path (str): 输入数据文件（.json/.jsonc）；None 用原默认路径。
         mip_gap (float): MILP 相对容差。
         solver (str): 求解器（'gurobi' / 'copt' / 'cplex' / 'highs'）。
 
     Returns:
         tuple: (model, raw) —— Model 容器与截断后的全量数据字典。
     """
-    raw = DataLoader(str(Path(__file__).resolve().parents[2] / "scps" / "examples"
-                         / "hainan_kushui_2030_prediction_shortage_noplan.jsonc"), is_local_dev=True).load()
+    if input_path is None:
+        input_path = str(Path(__file__).resolve().parents[2] / "scps" / "examples"
+                         / "hainan_kushui_2030_prediction_shortage_noplan.jsonc")
+    raw = DataLoader(input_path, is_local_dev=True).load()
     is_heating = raw["system"]["timeseries"]["is_heating_t"]  # 年度供暖日历，不随 horizon 截
     full = raw["system"]["periods"]
     if horizon < full:
@@ -151,7 +155,8 @@ def main():
     trunc 模式 --trunc-win/--trunc-step/--trunc-lookahead/--trunc-back（默认 72/48/72/24）、
     --trunc-gap（默认 0.015）、--trunc-repair（默认 12）、--trunc-save-bin（窗口子模型存 COPT bin，
     仅 solver=copt，默认不存）。
-    solve/trunc 输出（log/csv/平衡表/meta.json）归档到 output/exp/{模式}_{求解器}_{周期}h/{开跑时刻}/；
+    solve/trunc 输出（log/csv/平衡表/结果 JSON/meta.json）归档到 output/exp/{模式}_{求解器}_{周期}h/{开跑时刻}/；
+    结果 JSON（*_result.json）为 {省名: run_optimization 的返回值}（balance、overhaul、storage、thermal、control_moment），同 run_provinces；
     lp 模式写 output/ 根。求解器日志实时写 log 文件，不打印终端（COPT 例外，终端无法静默）。
 
     Returns:
@@ -177,6 +182,11 @@ def main():
     p.add_argument("--trunc-save-bin", action="store_true",
                    help="trunc：窗口子模型存成 COPT bin 到本次输出目录 win_bin/（仅 --solver copt；"
                         "回退档覆盖窗口档，全周期回退档不存），默认不存")
+    p.add_argument("--input", default=None,
+                   help="输入数据文件（.json/.jsonc）；默认仍是原 scps 路径")
+    p.add_argument("--threads", type=int, default=None,
+                   help="gurobi 线程数（主模型与截断子模型统一）；默认不传，用 src/config.py 的 SOLVER_THREADS")
+    p.add_argument("--tag", default="", help="输出子目录前缀（算例名等），便于区分多次运行")
     args = p.parse_args()
     if args.trunc_save_bin and (args.mode != "trunc" or args.solver != "copt"):
         p.error("--trunc-save-bin 只用于 --mode trunc --solver copt（bin 是 COPT 专属格式）")
@@ -193,23 +203,34 @@ def main():
         out_dir = "output"
     else:
         mode_name = "annual" if args.mode == "solve" else "trunc"
-        out_dir = f"output/exp/{mode_name}_{args.solver}_{args.horizon}h/{datetime.datetime.now():%Y%m%d_%H%M%S}"
+        stamp = f"{args.tag}_{datetime.datetime.now():%Y%m%d_%H%M%S}" if args.tag else f"{datetime.datetime.now():%Y%m%d_%H%M%S}"
+        out_dir = f"output/exp/{mode_name}_{args.solver}_{args.horizon}h/{stamp}"
         os.makedirs(out_dir, exist_ok=True)
     log_path = f"{out_dir}/solve_{args.horizon}_{args.solver}_{datetime.datetime.now():%Y%m%d_%H%M%S}.log"
+    if args.mode == "trunc" and not os.environ.get("PSOPT_TRUNC_CKPT"):
+        os.environ["PSOPT_TRUNC_CKPT"] = os.path.join(out_dir, "trunc_ckpt.npz")  # 每次运行目录独立，崩了可原命令续跑
     # 日志参数经 adapter 在 env 级设置（start 前无终端回显）；终端不打求解器日志
     model, raw = build_full_model(args.horizon,
                                 log_file=None if args.mode == "lp" else log_path,
                                 console_log=False,
                                 mip_gap=args.mip_gap,
-                                solver=args.solver)
+                                solver=args.solver,
+                                input_path=args.input)
+    t_build = time.time() - t0
     n_bin = sum(len(model.get_var(n)) for n in model.get_binary_var_names())
     print(f"模型规模（{args.horizon}h）：变量 {model.num_vars}（二进制 {n_bin}），约束 {model.num_constrs}")
 
-    # 大算例内存保险（2026-11-11 OOM 排查结论）：仅 gurobi + ≥4320h 生效，
-    # 小算例保持默认多线程；Method/NodefileStart 为 Gurobi 专属参数名，COPT 不认
+    # 大算例内存保险（2026-11-11 OOM 排查结论）：Method/NodefileStart 仅 gurobi + ≥4320h 生效，
+    # 为 Gurobi 专属参数名，COPT 不认。线程数不再在这里设：默认取 src/config.py 的 SOLVER_THREADS，
+    # --threads 显式传入时覆盖（主模型与截断子模型一起改），2026-12-23
+    if args.solver == "gurobi":
+        if args.threads:
+            model.set_param("Threads", args.threads)
+            model.solver.threads = args.threads
+        print(f"Gurobi 线程数：{model.solver.threads}")
     if args.solver == "gurobi" and args.horizon >= 4320:
-        model.set_param("Threads", 8)           # 2026-12-22 由全部核改固定 8（同 src/run.py、同对方主脚本第 105 行）。原注释：MIP 分支并行全核（2026-11-22 由写死 8 改自动核数；2026-11-12 OOM 定案时笔记本恰 8 核，数值不变；OOM 主源并发 LP 已由 Method=1 挡住，树超限仍落盘兜底）
-        model.set_param("Method", 1)           # 双对偶单纯形：避开 barrier/并发的内存开销（LP 仍单线程，多线程只作用于 MIP 分支）
+        model.set_param("Method", 1)           # 双对偶单纯形：避开 barrier/并发的内存开销（LP 仍单线程，多线程只作用于 MIP 分支）。
+                                                # 只管到检修 MILP 为止：模式 B 阶段 3 起 TruncWindowStrategy 改设 Method=2（障碍法 + 交叉）
         model.set_param("NodefileStart", 0.5)  # 分支树超 0.5GB 落盘（落当前目录，崩了手动清）
 
     if args.mode == "lp":
@@ -254,9 +275,32 @@ def main():
     Reporter(sol, raw).export_balance_table(log_path.replace(".log", "_平衡表.xlsx"))
     print(f"平衡表已保存: {log_path.replace('.log', '_平衡表.xlsx')}")
 
+    # 逐窗统计（窗口首/末小时、释放段起点、整数列数、耗时 s、gap、行数、列数、是否全周期回退）
+    if trunc_result and trunc_result.get("window_stats"):
+        with open(f"{out_dir}/window_stats.csv", "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f)
+            w.writerow(["窗口首h", "窗口末h", "释放段起点h", "整数列数", "耗时s", "gap", "行数", "列数", "全周期回退"])
+            for r in trunc_result["window_stats"]:
+                w.writerow(r)
+        print(f"逐窗统计已保存: {out_dir}/window_stats.csv")
+
+    # 结果 JSON（2026-12-24 加）：{省名: run_optimization 的返回值}，同 run_provinces 写的结果文件
+    # （省名 = 各分区的 province_id；省名下面是 balance、overhaul、storage、thermal、control_moment 五项）；
+    # 逐时表数值保留 3 位小数、写成一行，同 run_provinces
+    result_json_path = log_path.replace(".log", "_result.json")
+    name = province_name(raw)
+    if not name:
+        raise ValueError(f"各分区的 province_id 须相同且非空，当前 "
+                         f"{sorted({str(zone['province_id']) for zone in raw['zones']})}")
+    write_result_json(build_result(model, raw, sol), result_json_path, name)
+    print(f"结果 JSON 已保存: {result_json_path}")
+
     # meta.json：本条件机读档案（run_benchmark 汇总用；失败时不写，由驱动方记 FAILED）
     meta = {
         "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
+        "input": os.path.abspath(args.input) if args.input else None,
+        "threads": model.solver.threads if args.solver == "gurobi" else None,
+        "build_time": round(t_build, 1),
         "mode": "annual" if args.mode == "solve" else args.mode,
         "solver": args.solver,
         "horizon": args.horizon,
@@ -276,6 +320,7 @@ def main():
         "total_time": round(time.time() - t0, 1),
         "status": "SUCCESS",
         "log": os.path.basename(log_path), "csv": os.path.basename(sol_path),
+        "result_json": os.path.basename(result_json_path),
     }
     with open(f"{out_dir}/meta.json", "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)

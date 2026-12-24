@@ -9,15 +9,16 @@ psopt 算法包唯一入口（服务层与脚本共用）。
 三个入口：run_optimization 主调度模型（数据 dict 进，{balance 平衡表, overhaul 检修计划, storage 储能逐时表,
 thermal 火电逐时表, control_moment 控制时刻表} dict 出；
 全流程：水电月度展开 → 时序截断 → 校验 → 建模 → 五阶段滚动求解 → 结果提取 → 平衡表组装）；
-run_provinces 多省入口（多省输入文件路径进，逐省调 run_optimization，结果写到输入文件旁，结果文件路径出）；
+run_provinces 多省入口（多省输入文件路径进，逐省调 run_optimization，消纳、保供两种模式各算一遍，结果写到输入文件旁，{消纳: 路径, 保供: 路径} 出）；
 run_maintenance_plan 检修前置模型（检修规划输入 dict 进，规划结果 dict 出）。
 """
 
+import copy
 import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from src.data.loader import DataLoader, expand_monthly_hydro
 from src.data.validator import DataValidator
@@ -152,55 +153,92 @@ def run_optimization(raw: Dict[str, Any], horizon: int = 8760, window_size: int 
             "thermal": reporter.build_thermal(), "control_moment": reporter.build_control_moment(balance)}
 
 
-def run_provinces(input_path: str, log_file: Optional[str] = None, **params: Any) -> str:
+_MODE_LABELS = {"prediction": "消纳", "safety": "保供"}  # 业务模式 → 结果里的键、结果文件名后缀（同 scps）
+
+
+def run_provinces(input_path: str, log_file: Optional[str] = None,
+                  on_mode: Optional[Callable[[str], None]] = None, huji_flag: bool = False,
+                  **params: Any) -> Dict[str, str]:
     """多省求解：读多省输入文件，逐省调 run_optimization，结果写到输入文件旁，返回结果文件路径。
+    固定算消纳、保供两种业务模式，各算一遍、各写一份结果文件（一次任务算两种模式，PLAN P11）。
 
     Args:
         input_path (str): 多省输入文件路径（.json / .jsonc），最外层是数组 [{省}, …]，每个元素同 run_optimization 的 raw。
             省名取该省各分区的 province_id（各分区须相同，不同省须不同名）。
-        log_file (str): 求解日志文件路径；各省共用，None 关闭日志。
+        log_file (str): 求解日志文件路径；各省、各模式共用，None 关闭日志。
+        on_mode (Callable | None): 每种模式开始算之前回调一次，参数是模式名（消纳 / 保供）。
+        huji_flag (bool): 只管一件事——省间互济通道的一端不在该省 zones 里时（psopt 一个省一个省建模，
+            连外省的通道建不了）：False 不报错、这条通道不建模；True 报错。psopt 不做省间互济。
         **params: 同 run_optimization 的求解参数（horizon、mode、solver 等）。
 
     Returns:
-        str: 结果文件路径（输入文件名 + _result.json，同目录）。内容 {省名: run_optimization 的返回值}，
-            写成一行、不带空格；balance、storage、thermal 逐时表的数值保留 3 位小数（同 scps 结果文件）。
+        dict[str, str]: {消纳: 路径, 保供: 路径}（绝对路径，分隔符 /），文件名是 输入文件名 + _result_消纳.json、
+            _result_保供.json（同目录）。
+            文件内容 {省名: run_optimization 的返回值}，写成一行、不带空格；
+            balance、storage、thermal 逐时表的数值保留 3 位小数（同 scps 结果文件）。
 
     Raises:
         ValueError: 文件内容不是数组；某省各分区的 province_id 不相同或为空；文件里有省名相同的省；
+            huji_flag 为 True 且通道的一端不在 zones 里；
             结果含 NaN、Inf（不写文件）。其余同 run_optimization。
     """
     with open(input_path, encoding="utf-8") as f:
         provinces = json.loads(DataLoader(input_path)._strip_comments(f.read()))
     if not isinstance(provinces, list) or not provinces:
         raise ValueError(f"{input_path} 的内容必须是数组（每个元素一个省），当前 {type(provinces).__name__}")
-    result = {}
-    for i, raw in enumerate(provinces, 1):
-        if not isinstance(raw, dict):
-            raise ValueError(f"{input_path} 第 {i} 个元素不是对象（省的数据），当前 {type(raw).__name__}")
-        names = {zone["province_id"] for zone in raw["zones"]}
-        name = names.pop() if len(names) == 1 else None
-        if not name:
-            raise ValueError(f"{input_path} 第 {i} 个省各分区的 province_id 须相同且非空，当前 {sorted(map(str, names))}")
-        if name in result:
-            raise ValueError(f"{input_path} 里有省名相同的省：{name}")
-        logger.info("第 %d/%d 个省 %s：开始", i, len(provinces), name)
-        result[name] = run_optimization(raw, log_file=log_file, **params)
-    def r3(v: float) -> float:
-        return round(v, 3) + 0.0  # 加 0 去掉 -0.0（scps 结果文件里没有）
 
-    for prov in result.values():  # 只取整逐时表；控制时刻表、检修计划、储能容量不取整（同 scps）
-        prov["balance"]["rows"] = [[r[0], *(r3(v) for v in r[1:])] for r in prov["balance"]["rows"]]
-        for item in prov["storage"]:
-            item["rows"] = [[r3(v) for v in r] for r in item["rows"]]
-        for item in prov["thermal"].values():
-            item["rows"] = [[t, r3(p), u] for t, p, u in item["rows"]]
-    path = Path(input_path).with_name(f"{Path(input_path).stem}_result.json")
-    try:
-        text = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    except ValueError as e:
-        raise ValueError(f"结果含 NaN 或 Inf，不写 {path}") from e
-    path.write_text(text, encoding="utf-8")
-    return str(path)
+    def once(provs: List[Dict[str, Any]], mode: str) -> Dict[str, Any]:
+        """某种模式下各省各解一遍并取整。每省用深拷贝（run_optimization 会改 raw），把模式写到 system.static.mode
+        ——求解逻辑以后按 raw["system"]["static"]["mode"] 是 'prediction' 还是 'safety' 走分支（run_optimization 的
+        mode 参数是 trunc / annual，业务模式不放那里）。"""
+        result = {}
+        for i, raw in enumerate(provs, 1):
+            if not isinstance(raw, dict):
+                raise ValueError(f"{input_path} 第 {i} 个元素不是对象（省的数据），当前 {type(raw).__name__}")
+            names = {zone["province_id"] for zone in raw["zones"]}
+            name = names.pop() if len(names) == 1 else None
+            if not name:
+                raise ValueError(f"{input_path} 第 {i} 个省各分区的 province_id 须相同且非空，当前 {sorted(map(str, names))}")
+            if name in result:
+                raise ValueError(f"{input_path} 里有省名相同的省：{name}")
+            raw = copy.deepcopy(raw)
+            raw["system"].setdefault("static", {})["mode"] = mode  # 文件里原来写的 mode 不再看
+            inter = raw.get("inter_zonal", {})
+            channels = inter.get("inter_provincial_channels", [])
+            zone_ids = {z["zone_id"] for z in raw["zones"]}
+            bad = [ch for ch in channels if ch["from_zone"] not in zone_ids or ch["to_zone"] not in zone_ids]
+            if bad and huji_flag:
+                raise ValueError(f"{input_path} 第 {i} 个省 {name}：省间互济通道 {bad[0]['name']} 的一端不在 zones 里"
+                                 f"（{sorted({end for ch in bad for end in (ch['from_zone'], ch['to_zone'])} - zone_ids)}）")
+            inter["inter_provincial_channels"] = [ch for ch in channels if ch not in bad]
+            logger.info("第 %d/%d 个省 %s：开始", i, len(provs), name)
+            result[name] = run_optimization(raw, log_file=log_file, **params)
+        def r3(v: float) -> float:
+            return round(v, 3) + 0.0  # 加 0 去掉 -0.0（scps 结果文件里没有）
+
+        for prov in result.values():  # 只取整逐时表；控制时刻表、检修计划、储能容量不取整（同 scps）
+            prov["balance"]["rows"] = [[r[0], *(r3(v) for v in r[1:])] for r in prov["balance"]["rows"]]
+            for item in prov["storage"]:
+                item["rows"] = [[r3(v) for v in r] for r in item["rows"]]
+            for item in prov["thermal"].values():
+                item["rows"] = [[t, r3(p), u] for t, p, u in item["rows"]]
+        return result
+
+    def write(result: Dict[str, Any], suffix: str) -> str:
+        path = Path(input_path).with_name(f"{Path(input_path).stem}_result{suffix}.json")
+        try:
+            text = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        except ValueError as e:
+            raise ValueError(f"结果含 NaN 或 Inf，不写 {path}") from e
+        path.write_text(text, encoding="utf-8")
+        return Path(os.path.abspath(path)).as_posix()  # 绝对路径（化简 ..）、用 /（同 scps 的写法；相对路径按当前目录补全）
+
+    paths = {}
+    for mode, label in _MODE_LABELS.items():  # 先消纳、后保供
+        if on_mode:
+            on_mode(label)
+        paths[label] = write(once(provinces, mode), f"_{label}")
+    return paths
 
 
 def run_maintenance_plan(raw: Dict[str, Any], solver: str = "gurobi",

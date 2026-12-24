@@ -23,9 +23,11 @@ class PsoptParams(BaseModel):
 
 
 class PsoptTaskCreateReq(BaseModel):
-    """创建求解任务请求：path 指向服务器上的多省输入文件；huji_flag、channels、chain_overrides 三项同 scps 请求体，收下不读。"""
+    """创建求解任务请求：path 指向服务器上的多省输入文件，后台把消纳、保供两种模式各算一遍；huji_flag 只用于通道端点检查，
+    channels、chain_overrides 两项同 scps 请求体，收下不读。"""
     path: str = Field(..., description="多省输入文件在服务器上的路径（.json / .jsonc），内容是数组 [{省}, …]")
-    huji_flag: bool = Field(..., description="是否做省间互济（psopt 不读）")
+    huji_flag: bool = Field(False, description="可选，默认 false。省间互济通道的一端不在 zones 里时：false 不报错、这条通道不建模，"
+                                               "true 报错（psopt 不做省间互济）")
     channels: List[Dict[str, Any]] = Field(default_factory=list, description="省间互济通道（psopt 不读）")
     chain_overrides: Optional[Dict[str, List[Dict[str, Any]]]] = Field(None, description="第一阶段执行链表 {省名: [行…]}（psopt 不读）")
     params: PsoptParams = Field(default_factory=PsoptParams, description="求解参数，可省略")

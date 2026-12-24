@@ -2,12 +2,16 @@
 
 - 启动：`python run_server.py`（默认 192.168.2.41:9995，`--host/--port` 可改）
 - 功率单位万千瓦、电量单位万千瓦时，与后端 JSON 数据一致
-- 长耗时求解走任务式：create 拿 task_id → 轮询 status → result 取结果文件路径
+- 长耗时求解走任务式：create 拿 task_id → 轮询 status → result 取两种模式的结果文件路径
 - 所有接口响应统一经 make_response 包装；成功 200，参数/数据错 400（message 指明字段或原因），内部错误 500（堆栈只进服务日志）
 
 ## POST /api/psopt/task/create
 
 创建求解任务，立即返回 task_id，求解在后台串行执行（同时多个任务排队）。请求体的 `path`、`huji_flag`、`channels`、`chain_overrides` 四项同 scps 的 `POST /api/scps/task/create`，另多一段 `params`。
+
+一个任务固定把每省算两遍：先消纳（计划调度），后保供（充裕度评估）；结果文件每种模式一份。两种都算完才是 SUCCESS，耗时约是只算一遍的 2 倍。输入文件里 `system.static.mode` 写的值不看，由这里定。现在两种模式的求解逻辑相同，结果也相同。
+
+`default_result/` 里已有这个输入文件的结果时不求解：服务按 `path` 的文件名，在服务当前目录的 `default_result/` 里找 `<输入文件名>_result_消纳.json`、`<输入文件名>_result_保供.json`。两份都在，任务直接是 SUCCESS，result 返回这两个文件的路径；只有一份，任务是 FAILED，`error_message` 写明缺少哪一份；都没有，照常求解。这种情况不看 `params`，也不读输入文件。
 
 请求体：
 
@@ -34,12 +38,12 @@
 | 字段                   | 必填 | 说明                                                                                                                   |
 | ---------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------- |
 | path                   | 是   | 多省输入文件在服务器上的路径（.json / .jsonc），内容是数组`[{省}, …]`；每个元素的结构见 `doc/输入数据data说明.md` |
-| huji_flag              | 是   | 是否做省间互济；psopt 不读，填 false                                                                                   |
+| huji_flag              | 否   | 不传按 false。只管一件事：省间互济通道的一端是该省 `zones` 里没有的分区时，false 不报错、这条通道不建模，true 报错；psopt 不做省间互济 |
 | channels               | 否   | 省间互济通道；psopt 不读，不传按空数组                                                                                 |
 | chain_overrides        | 否   | 第一阶段执行链表`{省名: [行…]}`；psopt 不读                                                                         |
 | params                 | 否   | psopt 求解参数，整段可省，各字段也可只传部分（scps 的请求体没有这一段）                                                |
 | params.horizon         | 否   | 求解时域（小时），默认 8760                                                                                            |
-| params.mode            | 否   | 求解模式`trunc` / `annual`，默认 trunc（两模式均支持 gurobi/copt/cplex/highs）                                     |
+| params.mode            | 否   | 求解模式`trunc` / `annual`，默认 trunc（两模式均支持 gurobi/copt/cplex/highs）；这是求解算法的开关，不是消纳 / 保供 |
 | params.window_size     | 否   | 滚动窗口长度，默认 336（仅 mode=annual）                                                                               |
 | params.step_size       | 否   | 滚动步长，默认 168（仅 mode=annual）                                                                                   |
 | params.mip_gap         | 否   | MILP 相对容差，默认 0.05（仅 mode=annual）                                                                             |
@@ -63,7 +67,7 @@
 {"success": false, "message": "请求参数错误: body.path: Field required", "data": null, "timestamp": "2026-12-18T10:43:21.483649"}
 ```
 
-（缺 `huji_flag` 时 message 是 `请求参数错误: body.huji_flag: Field required`；只带旧的 `data` 也是按缺 `path` 报。）
+（只带旧的 `data` 也是按缺 `path` 报。）
 
 注意：读文件和数据校验在后台任务内执行（文件不存在、内容不是数组、校验不过），create 的响应里看不出，看 status 的 `FAILED`。
 
@@ -77,10 +81,10 @@
 {"task_id": "cb488266e845"}
 ```
 
-响应（求解中）：
+响应（求解中，正在算消纳；算保供时 `detailed_status` 是 `求解中（保供）`）：
 
 ```json
-{"success": true, "message": "ok", "data": {"status": "RUNNING", "progress": 50, "detailed_status": "求解中", "error_message": null}, "timestamp": "2026-11-09T11:27:27.104557"}
+{"success": true, "message": "ok", "data": {"status": "RUNNING", "progress": 50, "detailed_status": "求解中（消纳）", "error_message": null}, "timestamp": "2026-11-09T11:27:27.104557"}
 ```
 
 响应（失败，error_message 为后台数据校验或求解错误原因）：
@@ -93,8 +97,8 @@
 | --------------- | -------------------------------------------------------------------- |
 | status          | `PENDING`（排队）/ `RUNNING`（求解中）/ `SUCCESS` / `FAILED` |
 | progress        | 0 排队、50 求解中、100 完成（粗粒度，不报阶段进度）                  |
-| detailed_status | 排队中 / 求解中 / 完成 / 失败                                        |
-| error_message   | FAILED 时给原因，其余 null                                           |
+| detailed_status | 排队中 / 求解中 / 求解中（消纳）/ 求解中（保供）/ 完成 / 失败                   |
+| error_message   | FAILED 时给原因，其余 null；消纳或保供算到一半出错时，原因前面带「消纳：」或「保供：」 |
 
 任务不存在 → 400：
 
@@ -102,7 +106,7 @@
 {"success": false, "message": "任务 nope 不存在", "data": null, "timestamp": "2026-11-09T11:28:05.396023"}
 ```
 
-求解日志在服务端 `output/solve_{task_id}.log`。
+求解日志在服务端 `output/solve_{task_id}.log`，消纳、保供两种模式共用这一个文件。
 
 ## GET /api/psopt/task/list
 
@@ -120,7 +124,7 @@
 
 ## POST /api/psopt/task/result
 
-取任务结果：只返回结果文件的路径（2026-12-18 改，原直接返回结果内容，见 DECISIONS 同日条）。结果文件是输入文件旁的 `<输入文件名>_result.json`，求解完时写好，一行、不带空格。仅 SUCCESS 可取，否则 400（同上格式，message 为"任务 xx 未完成，当前状态 RUNNING"）。
+取任务结果：返回两种模式的结果文件路径 `{"消纳": 路径, "保供": 路径}`（2026-12-23 改，原来一个 `path`，见 DECISIONS 同日条）。路径是绝对路径、分隔符用 `/`（请求里传相对路径时按服务器的当前目录补全）。结果文件在输入文件旁：`<输入文件名>_result_消纳.json`、`<输入文件名>_result_保供.json`，每种模式各算完就写好，一行、不带空格。仅 SUCCESS 可取，否则 400（同上格式，message 为"任务 xx 未完成，当前状态 RUNNING"）；保供算到一半失败时，消纳那份文件已经在磁盘上，但接口不给路径。
 
 请求体：
 
@@ -134,13 +138,17 @@
 {
   "success": true,
   "message": "ok",
-  "data": {"path": "examples/hainan_kushui_2030_prediction_shortage_noplan_provinces_result.json"},
+  "data": {
+    "消纳": "C:/demo/psopt/examples/hainan_kushui_2030_prediction_shortage_noplan_provinces_result_消纳.json",
+    "保供": "C:/demo/psopt/examples/hainan_kushui_2030_prediction_shortage_noplan_provinces_result_保供.json"
+  },
   "timestamp": "2026-11-09T11:27:31.104557"
 }
 ```
 
 ### 结果文件内容
 
+两种模式各一份文件，结构相同；现在求解逻辑还没分模式，两份的内容也相同。
 最外层 `{省名: 结果}`，省名取各省分区的 `province_id`。每省五项，先后固定：
 
 | 项             | 内容                                         |

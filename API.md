@@ -11,7 +11,7 @@
 
 一个任务固定把每省算两遍：先消纳（计划调度），后保供（充裕度评估）；结果文件每种模式一份。两种都算完才是 SUCCESS，耗时约是只算一遍的 2 倍。输入文件里 `system.static.mode` 写的值不看，由这里定。现在两种模式的求解逻辑相同，结果也相同。
 
-`default_result/` 里已有这个输入文件的结果时不求解：服务按 `path` 的文件名，在服务当前目录的 `default_result/` 里找 `<输入文件名>_result_消纳.json`、`<输入文件名>_result_保供.json`。两份都在，任务直接是 SUCCESS，result 返回这两个文件的路径；只有一份，任务是 FAILED，`error_message` 写明缺少哪一份；都没有，照常求解。这种情况不看 `params`，也不读输入文件。
+`default_result/` 里已有这个输入的结果时不求解：服务读输入文件，取第一个对象的 `system.name`，在服务当前目录的 `default_result/` 里找 `<system.name>_result_消纳.json`、`<system.name>_result_保供.json`。两份都在，任务直接是 SUCCESS，result 返回这两个文件的路径；只有一份，任务是 FAILED，`error_message` 写明缺少哪一份；都没有，照常求解。`system.name` 相同的输入拿到同一份默认结果；这种情况不看 `params`。
 
 请求体：
 

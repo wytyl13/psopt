@@ -4,6 +4,7 @@
 全局锁串行求解（一次一个）；服务重启任务丢失，无持久化。
 """
 
+import json
 import logging
 import os
 import threading
@@ -12,13 +13,15 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from src.data.loader import DataLoader
 from src.run import _MODE_LABELS, run_provinces
 
 logger = logging.getLogger(__name__)
 
 
 def _default_result(path: str) -> Optional[Dict[str, str]]:
-    """按输入文件名到 default_result/ 找已算好的结果（文件名规则同 run_provinces 写结果：输入文件名 + _result_消纳.json、_result_保供.json）。
+    """按输入文件第一个对象的 system.name 到 default_result/ 找已算好的结果（<system.name>_result_消纳.json、<system.name>_result_保供.json）。
+    对方传的文件名固定是 input.json，按文件名区分不了，所以按 system.name 找。
 
     Args:
         path (str): 多省输入文件路径。
@@ -29,8 +32,12 @@ def _default_result(path: str) -> Optional[Dict[str, str]]:
     Raises:
         ValueError: 只在一种（默认结果不全，不求解）。
     """
-    stem = Path(path).stem
-    files = {label: Path("default_result") / f"{stem}_result_{label}.json" for label in _MODE_LABELS.values()}
+    try:  # 读不了、不是数组、没有 system.name：返回 None 照常求解，原因由后面的求解报出
+        with open(path, encoding="utf-8") as f:
+            name = json.loads(DataLoader(path)._strip_comments(f.read()))[0]["system"]["name"]
+    except Exception:
+        return None
+    files = {label: Path("default_result") / f"{name}_result_{label}.json" for label in _MODE_LABELS.values()}
     found = [k for k, f in files.items() if f.is_file()]
     if len(found) == 1:
         missing = next(k for k in files if k not in found)

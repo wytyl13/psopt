@@ -32,8 +32,10 @@ async def task_status(req: PsoptTaskIdReq,
     """【查询任务状态】返回状态与进度，不含结果数据。"""
     task = tm.get(req.task_id)
     if task is None:
+        logger.warning("[psopt] 任务状态 %s: 任务不存在", req.task_id)
         raise ValueError(f"任务 {req.task_id} 不存在")
     body = {k: task[k] for k in ("status", "progress", "detailed_status", "error_message")}
+    logger.info("[psopt] 任务状态 %s: %s", req.task_id, body)
     return make_response(True, "ok", body)
 
 
@@ -49,7 +51,10 @@ async def task_result(req: PsoptTaskIdReq,
     """【取任务结果】返回 {"消纳": 结果文件路径, "保供": 结果文件路径}（内容见 API.md result 节）；仅 SUCCESS 状态可取。"""
     task = tm.get(req.task_id)
     if task is None:
+        logger.warning("[psopt] 任务结果 %s: 任务不存在", req.task_id)
         raise ValueError(f"任务 {req.task_id} 不存在")
     if task["status"] != "SUCCESS":
+        logger.warning("[psopt] 任务结果 %s: 未完成，当前状态 %s，原因 %s", req.task_id, task["status"], task["error_message"])
         raise ValueError(f"任务 {req.task_id} 未完成，当前状态 {task['status']}")
+    logger.info("[psopt] 任务结果 %s: %s", req.task_id, task["result"])
     return make_response(True, "ok", task["result"])
